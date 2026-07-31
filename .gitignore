@@ -39,6 +39,9 @@ credentials.json
 # Metro
 .metro-health-check*
 
+# EAS
+.eas/
+
 # Generated Bible databases and build inputs
 assets/**/*.db
 **/_bible_copy_for_align.db

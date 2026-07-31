@@ -1,15 +1,82 @@
 # Church Notes
 
-Offline-first sermon and Bible notes built with Expo SDK 57. Notes, recordings,
-transcripts, Scripture search, and reference extraction work on-device.
+Offline-first sermon and Bible notes app built with Expo SDK 57. Notes, recordings,
+transcripts, Scripture search, and reference extraction all work on-device — no
+network required for core use.
+
+A note is a document of typed blocks (headings, bullets, checklists, quotes,
+sections, audio, links), not a plain-text blob. Scripture references are
+first-class data — `book / chapter / verse / translation` — never raw verse
+text, so switching translations re-renders every reference in place without
+touching note content.
+
+## Features
+
+- **Structured block editor** — headings, paragraphs, bullets, checklists,
+  quotes, collapsible sections, note-to-note links, and audio blocks.
+- **Live Scripture references** — type a reference like `John 3:16` and it
+  becomes a tappable, collapsible verse widget resolved against the bundled
+  Bible database.
+- **Bible reader** — dedicated tab and a resizable split-screen panel next to
+  the note editor, with translation switching.
+- **Full-text search** — instant, offline search across notes and verses via
+  SQLite FTS5.
+- **Interlinear & lexicon** — original-language (Greek/Hebrew) tokens with
+  Strong's numbers, lemmas, and definitions, tap-to-define on any word.
+- **Sermon audio & transcription** — record or import audio, transcribe
+  on-device with Whisper, and auto-detect Scripture references in the
+  transcript.
+- **Folders, tags, and favorites** — nested folders and many-to-many tags for
+  organizing notes.
+- **Sermon templates** — pre-structured block layouts (Sunday Morning, Bible
+  Study, Small Group, Prayer, etc.).
+- **Export** — share notes out as PDF or Markdown.
+- **Optional sync** — PocketBase-backed sync layer; the app is fully
+  functional with it off.
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | Expo SDK 57 (dev client — not Expo Go) |
+| Language | TypeScript (strict) |
+| Navigation | Expo Router (file-based) |
+| State | Zustand, one store per feature slice |
+| Local data | `expo-sqlite` — `app.db` (writable) + bundled read-only `bible.db` / `interlinear.db` |
+| Search | SQLite FTS5 |
+| Transcription | `whisper.rn` (on-device Whisper) |
+| Icons / fonts | `lucide-react-native`, Google Fonts via `expo-font` |
+| Error tracking | Sentry (`@sentry/react-native`) |
+| Sync backend (optional) | PocketBase |
+
+## Project structure
+
+```
+app/                   Expo Router screens (tabs, note editor, settings)
+src/
+  components/          Shared, presentational UI
+  features/            One folder per feature slice (bible, notes, lexicon,
+                        interlinear, transcription, sermon, search, sync, …)
+  database/
+    app/                app.db schema, migrations, queries
+    bible/              bible.db read-only queries
+    interlinear/         interlinear.db read-only queries
+  services/             Cross-cutting concerns (export, etc.)
+  theme/                Design tokens + theme provider
+  types/                Shared TypeScript types (blocks, models)
+  utils/                parseReference, bookNames, id, search query helpers
+assets/bible/          Bundled bible.db / interlinear.db (generated, gitignored)
+scripts/               Bible data fetch + database build scripts
+raw/                   Pinned raw source data for the build scripts (gitignored)
+```
 
 ## Requirements
 
 - Node.js 24
 - npm
 - Android Studio for local Android development
-- A development or EAS build (Whisper and the other native modules do not run
-  in Expo Go)
+- A development or EAS build (Whisper and other native modules do not run in
+  Expo Go)
 
 Keep the working tree outside OneDrive, Dropbox, or another live-sync folder.
 Those tools can lock or partially synchronize Git and SQLite files.
@@ -32,6 +99,18 @@ SHA-256. The generated databases are ignored by Git:
 - `assets/bible/bible.db` — core offline Bible, bundled with the app
 - `assets/bible/interlinear.db` — optional original-language data
 
+## Scripts
+
+| Command | Purpose |
+|---|---|
+| `npm start` | Start the Metro dev server |
+| `npm run android` | Build and run on Android |
+| `npm run ios` | Build and run on iOS |
+| `npm run web` | Run the web target |
+| `npm run fetch:bible-sources` | Download and verify raw Bible/lexicon sources |
+| `npm run build:bible` | Build `assets/bible/bible.db` |
+| `npm run build:interlinear` | Build `assets/bible/interlinear.db` |
+
 ## Database delivery
 
 Generated `.db` files are never committed to normal Git history.
@@ -41,7 +120,9 @@ Generated `.db` files are never committed to normal Git history.
 - `interlinear.db` is published as a versioned public GitHub release asset and
   downloaded only when the user enables Interlinear.
 
-See [ATTRIBUTION.md](ATTRIBUTION.md) for source and license details.
+See [ATTRIBUTION.md](ATTRIBUTION.md) for the full list of bundled data sources
+and licenses (public-domain translations and lexicons only — no copyrighted
+Bible text is shipped).
 
 ## Useful checks
 
@@ -50,5 +131,7 @@ npx tsc --noEmit
 npx expo-doctor
 ```
 
-Release profiles, EAS Update channels, environment variables, and publishing
-steps are documented here as they are configured during launch hardening.
+## License
+
+App code is MIT-licensed — see [LICENSE](LICENSE). Bundled Bible and lexicon
+data is public domain; see [ATTRIBUTION.md](ATTRIBUTION.md) for sources.

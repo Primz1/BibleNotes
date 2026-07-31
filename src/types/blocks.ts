@@ -1,0 +1,92 @@
+export type HeadingBlock = {
+  id: string;
+  type: 'heading';
+  level: 1 | 2 | 3;
+  text: string;
+};
+
+export type ParagraphBlock = {
+  id: string;
+  type: 'paragraph';
+  text: string;
+};
+
+export type BulletBlock = {
+  id: string;
+  type: 'bullet';
+  text: string;
+};
+
+export type ChecklistBlock = {
+  id: string;
+  type: 'checklist';
+  text: string;
+  checked: boolean;
+};
+
+export type QuoteBlock = {
+  id: string;
+  type: 'quote';
+  text: string;
+};
+
+export type ScriptureBlock = {
+  id: string;
+  type: 'scripture';
+  refId: string;
+  /** Display label until Bible DB arrives in Phase 2 */
+  label?: string;
+};
+
+export type NoteLinkBlock = {
+  id: string;
+  type: 'noteLink';
+  targetId: string;
+  label: string;
+};
+
+export type AudioBlock = {
+  id: string;
+  type: 'audio';
+  attachmentId: string;
+  label?: string;
+};
+
+export type SectionBlock = {
+  id: string;
+  type: 'section';
+  title: string;
+  collapsed: boolean;
+  children: Block[];
+};
+
+export type Block =
+  | HeadingBlock
+  | ParagraphBlock
+  | BulletBlock
+  | ChecklistBlock
+  | QuoteBlock
+  | ScriptureBlock
+  | NoteLinkBlock
+  | AudioBlock
+  | SectionBlock;
+
+export type EditorDocument = {
+  version: 1;
+  blocks: Block[];
+};
+
+export function emptyDocument(): EditorDocument {
+  return {
+    version: 1,
+    blocks: [{ id: createLocalId(), type: 'paragraph', text: '' }],
+  };
+}
+
+function createLocalId(): string {
+  return `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function createBlockId(): string {
+  return createLocalId();
+}

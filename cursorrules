@@ -1,0 +1,75 @@
+# Church Notes — Cursor Project Rules
+
+You are working on **Church Notes**, an offline-first church note-taking app (Expo React Native, TypeScript). Follow these rules on every change. They encode decisions already made — do not relitigate or "simplify" them away.
+
+## Stack
+Expo (SDK 55+, New Architecture ON) · TypeScript strict · Expo Router · Zustand · expo-sqlite (async API) · FlashList v2 · Reanimated · react-native-safe-area-context · expo-image · lucide-react-native. Bible data lives in a bundled read-only `bible.db`; user data in a writable `app.db`.
+
+## Architecture principles
+- **Offline-first.** Local SQLite is the source of truth. Everything (notes, Bible, search, lexicon) works with zero network. Sync/auth/backup are additive and must never block core use.
+- **Scripture references are data, not text.** Store `book/chapter/verse/translation` in `note_references`; never store verse text in notes. Render verse text on demand from `bible.db` so switching translation re-renders everything.
+- Centralize all DB access in a repository layer under `src/database/` — no raw SQL scattered in components.
+
+## Safe area & layout (do not regress — this has broken repeatedly)
+- **Every screen renders inside the shared `Screen` wrapper**, which applies `paddingTop: insets.top + 12` and `paddingBottom: insets.bottom` from `useSafeAreaInsets()`.
+- **NEVER** import `SafeAreaView` from `'react-native'`. Import `useSafeAreaInsets` / `SafeAreaView` only from `'react-native-safe-area-context'`. The app root is wrapped in `<SafeAreaProvider>`.
+- App content must never touch the status bar / dynamic island. The first element of any screen sits below `insets.top`.
+- Do NOT hardcode top padding (no `paddingTop: 44`/`72`). Always derive from insets.
+- Tab bars, FABs, sheets, and top toasts also respect insets (bottom + top respectively).
+
+## Buttons, icons, touch targets
+- **NEVER** use `import { Button } from 'react-native'` (renders the dated Material button on Android). Use the project `Button` / `IconButton` built on `Pressable`.
+- Touch targets: **≥ 44pt iOS, ≥ 48dp Android** (`Platform.select`). Icon buttons are fixed squares at that size with a **centered** 22pt glyph (glyph does not fill the box). Add `hitSlop` where visuals are smaller.
+- Press feedback is platform-specific: **iOS** = ~0.7 opacity or 0.98 scale; **Android** = `android_ripple`. Never fake ripple with opacity on Android.
+- Icons: `lucide-react-native`, 1.75 stroke, default 22pt, colored `ink-muted` (or `accent` only if the icon acts on Scripture).
+- Restraint: radius ≤ 12 on buttons, no 2px borders, no gradients. `ghost` is the default variant for toolbars and icon actions.
+
+## Design tokens — use these, never hardcode colors
+Pull from `src/theme/tokens.ts`. Values:
+- **Light:** bg `#F9F7F3` · surface `#FFFFFF` · surface-sunken `#F2EFE9` · ink `#1A1613` · ink-muted `#6B6259` · line `#E7E2D9` · accent `#9B2C2C` · accent-tint `#F4E6E4`
+- **Dark:** bg `#14110F` · surface `#1C1815` · surface-sunken `#100D0B` · ink `#ECE6DC` · ink-muted `#9A9084` · line `#2E2823` · accent `#D65A52` · accent-tint `#2A1917`
+- **Type:** `Literata` (serif — verse text, note body) · `Hanken Grotesk` (sans — all UI chrome) · `IBM Plex Mono` (verse numbers, Strong's numbers).
+- **Radius:** button 12 · chip/sheet-row 10 · card 14 · pill full.
+- **`accent` is Scripture-only.** It marks verses, scripture blocks, and the active-translation indicator — nothing else. Chrome (toggles, tabs, nav, tags) is `ink` / `ink-muted`.
+- Depth is platform-specific: iOS `shadow*`, Android `elevation`. Cards must read as raised on both — never ship flat Android cards.
+
+## Cross-platform
+Design and test for iOS **and** Android. Assume Android edge-to-edge. Use `Platform.select` for touch size, elevation, and press feedback. Verify on a physical Android device and a Dynamic-Island iPhone.
+
+## Lists & rendering
+- Use **FlashList (v2, `@shopify/flash-list`)** for the notes list, search results, and Bible chapters. It's a drop-in for FlatList and needs **no `estimatedItemSize`** in v2.
+- Only use FlatList for trivially short, fixed lists (< ~100 items).
+- Memoize row components with `React.memo`; provide a stable `keyExtractor`; use `getItemType` for mixed row types (e.g. verse vs. section header) so recycling pools work.
+- No inline functions/objects passed to list rows — hoist with `useCallback`/`useMemo` so memoization holds.
+
+## SQLite & data access
+- **Async API only** (`openDatabaseAsync`, `getAllAsync`, `getFirstAsync`, `runAsync`). Never run the sync API on the JS thread for anything non-trivial — it blocks the UI.
+- At DB open, set: `PRAGMA journal_mode = WAL;` and `PRAGMA foreign_keys = ON;`
+- **Index every foreign key and every sort/filter column** used by a list: `notes(folder_id)`, `notes(updated_at DESC)`, `notes(favorite)`, `note_references(note_id)`, `note_references(book_id, chapter)`, `note_tags(tag_id)`, `verses(translation, book_id, chapter)`.
+- Use **prepared statements** for repeated queries (rendering a chapter, batch inserts) and finalize them.
+- Wrap multi-row writes in **`withTransactionAsync`** (e.g. inserting references extracted from a transcript) — one transaction, not N round-trips.
+- Version the schema via `PRAGMA user_version` and run migrations on open. Soft-delete with `deleted_at` for sync.
+
+## State, caching & perceived speed
+- **Zustand is the in-memory cache.** Read from the store on navigation instead of re-querying SQLite; patch the store on mutation. (React Query is only for network — reserve it for the future sync layer.)
+- **Optimistic writes:** update store/UI immediately, persist to SQLite in the background with a **~500ms debounced autosave**. Never block typing on a disk write.
+- **Precompute on write, not read:** store a note preview snippet + `plain_text` at save time; the list must not parse full block-JSON per row.
+- Debounce search input ~200–250ms before hitting FTS5; `LIMIT` and paginate results.
+- Hold the splash (`expo-splash-screen`) only until fonts + first critical query resolve; preload fonts via `expo-font` to avoid text reflow. Lazy-load `bible.db` and non-critical routes.
+- Prefer skeletons over spinners; for local reads that are already fast, render directly with no loader.
+
+## Animation
+- Run the **ribbon-verse unfurl** and **theme cross-fade** with **Reanimated worklets on the UI thread** — not JS `Animated`. Respect `prefers-reduced-motion` (instant swap).
+- Use **`expo-image`** (not RN `Image`) for all images — real caching + blurhash placeholders.
+- Heavy work (Whisper transcription) runs off the UI thread with a progress indicator; never freeze the app.
+
+## Domain rules
+- Ribbon verse: collapsed reference in `accent`; expanded shows Literata-italic verse text with a 2px `accent` left rule and a mono verse-number superscript.
+- Transcription/extraction runs **on-device** (whisper.rn). Scripture extraction is deterministic parsing (`parseReference` + `verses_fts`), **not** an LLM. LLM enrichment (summary/outline) is an opt-in toggle and never a dependency.
+- All extracted references are **suggestions** — validate against `bible.db` bounds and let the user confirm before inserting.
+
+## Privacy
+Audio never leaves the device unless the user opts into cloud sync. Cloud enrichment sends **transcript text only**, never audio, and only when explicitly enabled. Say this plainly in any related UI copy.
+
+## Code style
+TypeScript strict; functional components + hooks; no `any` without cause; small, composable components; colocate feature code under `src/features/<feature>/`. When unsure about a token, size, or pattern, follow the existing shared component rather than inventing a new value.

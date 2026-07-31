@@ -1,17 +1,33 @@
 import { Link, Stack } from 'expo-router';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Text, View } from '@/components/Themed';
+import { useTheme } from '@/src/theme/ThemeProvider';
+import { fonts, space } from '@/src/theme/tokens';
 
 export default function NotFoundScreen() {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+
   return (
     <>
-      <Stack.Screen options={{ title: 'Oops!' }} />
-      <View style={styles.container}>
-        <Text style={styles.title}>This screen doesn't exist.</Text>
-
+      <Stack.Screen options={{ title: 'Not found', headerShown: false }} />
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.bg,
+            paddingTop: insets.top + space[3],
+            paddingBottom: insets.bottom + space[3],
+          },
+        ]}>
+        <Text style={[styles.title, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
+          This screen doesn&apos;t exist.
+        </Text>
         <Link href="/" style={styles.link}>
-          <Text style={styles.linkText}>Go to home screen!</Text>
+          <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
+            Go to notes
+          </Text>
         </Link>
       </View>
     </>
@@ -23,18 +39,13 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 20,
+    paddingHorizontal: 20,
   },
   title: {
     fontSize: 20,
-    fontWeight: 'bold',
   },
   link: {
     marginTop: 15,
     paddingVertical: 15,
-  },
-  linkText: {
-    fontSize: 14,
-    color: '#2e78b7',
   },
 });

@@ -1,56 +1,251 @@
+import {
+  Literata_400Regular,
+  Literata_400Regular_Italic,
+  Literata_500Medium,
+} from '@expo-google-fonts/literata';
+import {
+  HankenGrotesk_400Regular,
+  HankenGrotesk_500Medium,
+  HankenGrotesk_600SemiBold,
+} from '@expo-google-fonts/hanken-grotesk';
+import { IBMPlexMono_400Regular } from '@expo-google-fonts/ibm-plex-mono';
+import { isRunningInExpoGo } from 'expo';
 import { useFonts } from 'expo-font';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { Stack, useNavigationContainerRef } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
+import * as Sentry from '@sentry/react-native';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Buffer } from 'buffer';
+import { Pressable, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useColorScheme } from '@/components/useColorScheme';
+import { AppErrorBoundary } from '@/src/components/AppErrorBoundary';
+import { initDatabase } from '@/src/database';
+import { setBibleDb } from '@/src/database/bible';
+import { setInterlinearDb } from '@/src/database/interlinear';
+import { LexiconSheet } from '@/src/features/lexicon/LexiconSheet';
+import { hydrateNoteUi } from '@/src/features/notes/noteUiStore';
+import { hydrateTheme, useSettingsStore } from '@/src/features/settings/store';
+import { AppThemeProvider, useTheme } from '@/src/theme/ThemeProvider';
+import { fonts, space } from '@/src/theme/tokens';
+import { userFacingError } from '@/src/utils/userFacingError';
 
-export {
-  // Catch any errors thrown by the Layout component.
-  ErrorBoundary,
-} from 'expo-router';
+const navigationIntegration = Sentry.reactNavigationIntegration({
+  enableTimeToInitialDisplay: !isRunningInExpoGo(),
+});
+
+Sentry.init({
+  dsn: process.env.EXPO_PUBLIC_SENTRY_DSN,
+  environment: __DEV__ ? 'development' : 'production',
+  sendDefaultPii: true,
+  enableLogs: true,
+  tracesSampleRate: __DEV__ ? 1.0 : 0.2,
+  replaysSessionSampleRate: __DEV__ ? 1.0 : 0.1,
+  replaysOnErrorSampleRate: 1.0,
+  integrations: [navigationIntegration, Sentry.mobileReplayIntegration()],
+  enableNativeFramesTracking: !isRunningInExpoGo(),
+});
+
+// whisper.rn → safe-buffer expects Node's Buffer
+(globalThis as typeof globalThis & { Buffer: typeof Buffer }).Buffer =
+  (globalThis as typeof globalThis & { Buffer?: typeof Buffer }).Buffer || Buffer;
+
+export { AppErrorBoundary as ErrorBoundary };
 
 export const unstable_settings = {
-  // Ensure that reloading on `/modal` keeps a back button present.
   initialRouteName: '(tabs)',
 };
 
-// Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
 
-export default function RootLayout() {
-  const [loaded, error] = useFonts({
-    SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
-  });
-
-  // Expo Router uses Error Boundaries to catch errors in the navigation tree.
+function BibleDbBridge({ children }: { children: ReactNode }) {
+  const db = useSQLiteContext();
   useEffect(() => {
-    if (error) throw error;
-  }, [error]);
-
-  useEffect(() => {
-    if (loaded) {
-      SplashScreen.hideAsync();
-    }
-  }, [loaded]);
-
-  if (!loaded) {
-    return null;
-  }
-
-  return <RootLayoutNav />;
+    setBibleDb(db);
+  }, [db]);
+  return <>{children}</>;
 }
 
-function RootLayoutNav() {
-  const colorScheme = useColorScheme();
+function InterlinearDbBridge({
+  children,
+  onReady,
+}: {
+  children: ReactNode;
+  onReady: () => void;
+}) {
+  const db = useSQLiteContext();
+  useEffect(() => {
+    setInterlinearDb(db);
+    onReady();
+  }, [db, onReady]);
+  return <>{children}</>;
+}
+
+function RootLayout() {
+  const ref = useNavigationContainerRef();
+  const [appDbReady, setAppDbReady] = useState(false);
+  const [bundledDbReady, setBundledDbReady] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const themeHydrated = useSettingsStore((s) => s.themeHydrated);
+
+  const markBundledDbReady = useCallback(() => setBundledDbReady(true), []);
+
+  const [fontsLoaded, fontError] = useFonts({
+    Literata_400Regular,
+    Literata_400Regular_Italic,
+    Literata_500Medium,
+    HankenGrotesk_400Regular,
+    HankenGrotesk_500Medium,
+    HankenGrotesk_600SemiBold,
+    IBMPlexMono_400Regular,
+  });
+
+  useEffect(() => {
+    if (ref) {
+      navigationIntegration.registerNavigationContainer(ref);
+    }
+  }, [ref]);
+
+  useEffect(() => {
+    if (fontError) throw fontError;
+  }, [fontError]);
+
+  // Hydrate theme ASAP so light/dark sticks across restarts (before first paint).
+  // Call the module export — not a store selector — so this never hits
+  // "undefined is not a function" if a stale zustand singleton lacks the action.
+  useEffect(() => {
+    void hydrateTheme();
+    void hydrateNoteUi();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await initDatabase();
+        if (!cancelled) setAppDbReady(true);
+      } catch (e) {
+        if (!cancelled) {
+          setDbError(e instanceof Error ? e.message : 'Database failed to open');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // The bundled Bible/interlinear databases are ~180 MB and are copied out of
+  // assets on first launch; keep the splash up until then or we flash a blank
+  // screen while SQLiteProvider renders null.
+  useEffect(() => {
+    if (fontsLoaded && themeHydrated && (dbError || (appDbReady && bundledDbReady))) {
+      SplashScreen.hideAsync();
+    }
+  }, [fontsLoaded, themeHydrated, appDbReady, bundledDbReady, dbError]);
+
+  if (!fontsLoaded || !themeHydrated) return null;
+
+  if (dbError) {
+    if (__DEV__) console.error('[Database]', dbError);
+    return (
+      <DatabaseErrorScreen
+        message={userFacingError(dbError, 'Try force-closing the app and opening it again.')}
+        onRetry={() => {
+          setDbError(null);
+          setAppDbReady(false);
+          void initDatabase()
+            .then(() => setAppDbReady(true))
+            .catch((e) =>
+              setDbError(e instanceof Error ? e.message : 'Database failed to open')
+            );
+        }}
+      />
+    );
+  }
+
+  if (!appDbReady) return null;
 
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <Stack>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SQLiteProvider
+        databaseName="bible.db"
+        assetSource={{ assetId: require('../assets/bible/bible.db') }}>
+        <BibleDbBridge>
+          <SQLiteProvider
+            databaseName="interlinear.db"
+            assetSource={{ assetId: require('../assets/bible/interlinear.db') }}>
+            <InterlinearDbBridge onReady={markBundledDbReady}>
+              <AppThemeProvider>
+                <RootNav />
+                <LexiconSheet />
+              </AppThemeProvider>
+            </InterlinearDbBridge>
+          </SQLiteProvider>
+        </BibleDbBridge>
+      </SQLiteProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+export default Sentry.wrap(RootLayout);
+
+function DatabaseErrorScreen({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+
+  return (
+    <View
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        paddingTop: insets.top + space[3],
+        paddingBottom: insets.bottom + space[3],
+      }}>
+      <Text style={{ fontFamily: fonts.uiSemiBold, fontSize: 17, textAlign: 'center' }}>
+        Couldn&apos;t open local notes storage
+      </Text>
+      <Text style={{ marginTop: 8, textAlign: 'center', opacity: 0.7, fontFamily: fonts.ui }}>
+        {message}
+      </Text>
+      <Pressable onPress={onRetry} style={{ marginTop: 20, paddingHorizontal: 16, paddingVertical: 10 }}>
+        <Text style={{ fontFamily: fonts.uiMedium, color: '#9B2C2C' }}>Try again</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function RootNav() {
+  const { colors, isDark } = useTheme();
+
+  return (
+    <>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.bg },
+          animation: 'slide_from_right',
+        }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="note/[id]" />
+        <Stack.Screen name="scripture-index" />
+        <Stack.Screen
+          name="settings"
+          options={{ presentation: 'modal', headerShown: false }}
+        />
       </Stack>
-    </ThemeProvider>
+    </>
   );
 }

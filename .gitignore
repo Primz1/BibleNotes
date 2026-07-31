@@ -1,6 +1,6 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+# Church Notes — Expo SDK 57 / dev-client
 
-# dependencies
+# Dependencies
 node_modules/
 
 # Expo
@@ -9,33 +9,78 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Generated native projects (CNG / prebuild)
+# Keep these ignored only while all native customization is represented by
+# app config or config plugins. Regenerate with `npx expo prebuild --clean`.
+/android/
+/ios/
+
+# Native build artifacts and credentials
 .kotlin/
+.gradle/
+android/app/build/
+android/build/
+android/.cxx/
+ios/Pods/
+ios/build/
+ios/*.xcworkspace/xcuserdata/
+*.hprof
 *.orig.*
 *.jks
+*.keystore
+!debug.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
+*.xcuserstate
+credentials.json
 
 # Metro
 .metro-health-check*
 
-# debug
+# Generated Bible databases and build inputs
+assets/**/*.db
+**/_bible_copy_for_align.db
+*.db-wal
+*.db-shm
+raw/
+.cache/
+assets/bible/*.json
+assets/bible/*.js
+assets/bible/*.gz
+assets/bible/*.csv
+assets/bible/*.xml
+assets/bible/web-*.json
+dist-check/
+
+# Runtime/user-generated media
+*.wav
+*.m4a
+*.aac
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+sentry.properties
+.sentryclirc
+
+# Debug output
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+*.log
 
-# macOS
-.DS_Store
-*.pem
-
-# local env files
-.env*.local
-
-# typescript
+# Tests and TypeScript
+coverage/
 *.tsbuildinfo
 
-# generated native folders
-/ios
-/android
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+*.pem
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

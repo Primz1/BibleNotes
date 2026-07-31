@@ -21,6 +21,7 @@ import Database from 'better-sqlite3';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
 const bibleDir = path.join(root, 'assets', 'bible');
+const sourceDir = path.join(root, 'raw', 'bible');
 const outPath = path.join(bibleDir, 'bible.db');
 
 const BOOKS = [
@@ -379,9 +380,11 @@ function insertTranslation(insertVerse, insertWord, counter, code, rows) {
 }
 
 function main() {
-  const webPath = path.join(bibleDir, 'getbible-web.json');
+  fs.mkdirSync(bibleDir, { recursive: true });
+
+  const webPath = path.join(sourceDir, 'getbible-web.json');
   if (!fs.existsSync(webPath)) {
-    console.error('Missing getbible-web.json — download WEB first.');
+    console.error('Missing raw/bible/getbible-web.json — run `npm run fetch:bible-sources` first.');
     process.exit(1);
   }
 
@@ -462,14 +465,14 @@ function main() {
     }
     console.log(`WEB verses: ${webCount}`);
 
-    const webbePath = path.join(bibleDir, 'eng-gb-webbe.usfx.xml');
+    const webbePath = path.join(sourceDir, 'eng-gb-webbe.usfx.xml');
     if (fs.existsSync(webbePath)) {
       insertTranslation(insertVerse, null, counter, 'WEBBE', parseUsfx(webbePath));
     } else {
       console.warn('eng-gb-webbe.usfx.xml missing — skipping WEBBE');
     }
 
-    const bsbPath = path.join(bibleDir, 'eng-bsb.usfx.xml');
+    const bsbPath = path.join(sourceDir, 'eng-bsb.usfx.xml');
     if (fs.existsSync(bsbPath)) {
       insertTranslation(
         insertVerse,
@@ -482,14 +485,14 @@ function main() {
       console.warn('eng-bsb.usfx.xml missing — skipping BSB');
     }
 
-    const asvPath = path.join(bibleDir, 'eng-asv.zefania.xml');
+    const asvPath = path.join(sourceDir, 'eng-asv.zefania.xml');
     if (fs.existsSync(asvPath)) {
       insertTranslation(insertVerse, null, counter, 'ASV', parseZefania(asvPath));
     } else {
       console.warn('eng-asv.zefania.xml missing — skipping ASV');
     }
 
-    const kjvPath = path.join(bibleDir, 'en_kjv.json');
+    const kjvPath = path.join(sourceDir, 'en_kjv.json');
     if (fs.existsSync(kjvPath)) {
       const raw = fs.readFileSync(kjvPath, 'utf8').replace(/^\uFEFF/, '');
       const kjv = JSON.parse(raw);
@@ -515,8 +518,8 @@ function main() {
       console.warn('en_kjv.json missing — skipping KJV');
     }
 
-    const hebrew = parseStrongsJs(path.join(bibleDir, 'strongs-hebrew.json'), 'hebrew');
-    const greek = parseStrongsJs(path.join(bibleDir, 'strongs-greek.json'), 'greek');
+    const hebrew = parseStrongsJs(path.join(sourceDir, 'strongs-hebrew.json'), 'hebrew');
+    const greek = parseStrongsJs(path.join(sourceDir, 'strongs-greek.json'), 'greek');
     const insertStrongs = db.prepare(
       `INSERT OR REPLACE INTO strongs (number, lemma, transliteration, definition, language) VALUES (?, ?, ?, ?, ?)`
     );

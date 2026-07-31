@@ -51,6 +51,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "fetch:bible-sources": "node scripts/fetch-bible-sources.mjs",
+    "fetch:bible-sources:eas": "node scripts/fetch-bible-sources.mjs --bible-only",
     "build:bible": "node scripts/build-bible-db.mjs",
     "build:interlinear": "node scripts/build-interlinear.mjs"
   },

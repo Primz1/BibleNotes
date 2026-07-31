@@ -9,6 +9,7 @@
  * Runtime: offline only. No network lookups.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
@@ -16,6 +17,7 @@ import Database from 'better-sqlite3';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
 const bibleDir = path.join(root, 'assets', 'bible');
+const sourceDir = path.join(root, 'raw', 'bible');
 const rawInt = path.join(root, 'raw', 'bsb', 'int_usj');
 const rawFull = path.join(root, 'raw', 'bsb', 'full_strongs_usj');
 const outPath = path.join(bibleDir, 'interlinear.db');
@@ -244,9 +246,13 @@ function bookCodeFromFilename(name) {
 
 function main() {
   if (!fs.existsSync(rawInt) || !fs.existsSync(rawFull)) {
-    console.error('Missing raw/bsb/int_usj or raw/bsb/full_strongs_usj — download BSB USJ releases first.');
+    console.error(
+      'Missing raw/bsb/int_usj or raw/bsb/full_strongs_usj — run `npm run fetch:bible-sources` first.'
+    );
     process.exit(1);
   }
+
+  fs.mkdirSync(bibleDir, { recursive: true });
 
   const tmpPath = `${outPath}.tmp`;
   if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -306,8 +312,8 @@ function main() {
      VALUES (@ref, @book, @book_id, @chapter, @verse, @text, @alignment_json)`
   );
 
-  const hebrew = parseStrongsJs(path.join(bibleDir, 'strongs-hebrew.json'), 'hebrew');
-  const greek = parseStrongsJs(path.join(bibleDir, 'strongs-greek.json'), 'greek');
+  const hebrew = parseStrongsJs(path.join(sourceDir, 'strongs-hebrew.json'), 'hebrew');
+  const greek = parseStrongsJs(path.join(sourceDir, 'strongs-greek.json'), 'greek');
   /** @type {Map<string, {lemma:string, translit:string}>} */
   const lexMap = new Map();
   const lexTx = db.transaction(() => {
@@ -417,33 +423,39 @@ function main() {
   if (process.env.ALIGN_BSB_PROSE === '1') {
     const biblePath = path.join(bibleDir, 'bible.db');
     if (fs.existsSync(biblePath)) {
-      const tmpCopy = path.join(bibleDir, '_bible_copy_for_align.db');
-      fs.copyFileSync(biblePath, tmpCopy);
-      const bible = new Database(tmpCopy, { readonly: true });
-      const rows = bible
-        .prepare(`SELECT book_id, chapter, verse, text FROM verses WHERE translation = 'BSB'`)
-        .all();
-      const update = db.prepare(
-        `UPDATE verses SET text = ?, alignment_json = ? WHERE book_id = ? AND chapter = ? AND verse = ?`
-      );
-      const getToks = db.prepare(
-        `SELECT id, gloss FROM tokens WHERE book_id = ? AND chapter = ? AND verse = ? ORDER BY position`
-      );
-      const updTx = db.transaction(() => {
-        for (const r of rows) {
-          const toks = getToks.all(r.book_id, r.chapter, r.verse);
-          if (!toks.length) continue;
-          const alignment = buildAlignment(
-            r.text,
-            toks.map((t) => ({ id: t.id, gloss: t.gloss }))
+      const tmpCopy = path.join(os.tmpdir(), `church-notes-bible-align-${process.pid}.db`);
+      try {
+        fs.copyFileSync(biblePath, tmpCopy);
+        const bible = new Database(tmpCopy, { readonly: true });
+        try {
+          const rows = bible
+            .prepare(`SELECT book_id, chapter, verse, text FROM verses WHERE translation = 'BSB'`)
+            .all();
+          const update = db.prepare(
+            `UPDATE verses SET text = ?, alignment_json = ? WHERE book_id = ? AND chapter = ? AND verse = ?`
           );
-          update.run(r.text, JSON.stringify(alignment), r.book_id, r.chapter, r.verse);
+          const getToks = db.prepare(
+            `SELECT id, gloss FROM tokens WHERE book_id = ? AND chapter = ? AND verse = ? ORDER BY position`
+          );
+          const updTx = db.transaction(() => {
+            for (const r of rows) {
+              const toks = getToks.all(r.book_id, r.chapter, r.verse);
+              if (!toks.length) continue;
+              const alignment = buildAlignment(
+                r.text,
+                toks.map((t) => ({ id: t.id, gloss: t.gloss }))
+              );
+              update.run(r.text, JSON.stringify(alignment), r.book_id, r.chapter, r.verse);
+            }
+          });
+          updTx();
+          console.log(`Aligned BSB prose from bible.db (${rows.length} verses)`);
+        } finally {
+          bible.close();
         }
-      });
-      updTx();
-      bible.close();
-      fs.unlinkSync(tmpCopy);
-      console.log(`Aligned BSB prose from bible.db (${rows.length} verses)`);
+      } finally {
+        if (fs.existsSync(tmpCopy)) fs.unlinkSync(tmpCopy);
+      }
     }
   } else {
     console.log('Skipping BSB prose align (set ALIGN_BSB_PROSE=1 to enable)');

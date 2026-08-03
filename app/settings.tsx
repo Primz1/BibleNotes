@@ -12,6 +12,14 @@ import { useRouter } from 'expo-router';
 import * as Sentry from '@sentry/react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { clearInterlinearDb } from '@/src/database/interlinear';
+import {
+  deleteInterlinearDbFile,
+  downloadInterlinearDb,
+  interlinearDbSizeLabel,
+  isInterlinearDbDownloaded,
+  type InterlinearDownloadProgress,
+} from '@/src/database/interlinear/download';
 import { useBibleStore } from '@/src/features/bible/store';
 import { TRANSLATIONS } from '@/src/features/bible/translations';
 import { useSettingsStore } from '@/src/features/settings/store';
@@ -54,6 +62,43 @@ export default function SettingsScreen() {
   const [authEmail, setAuthEmail] = useState('');
   const [password, setPassword] = useState('');
   const [urlDraft, setUrlDraft] = useState(pbUrl);
+
+  const [interlinearDownloaded, setInterlinearDownloaded] = useState(() =>
+    isInterlinearDbDownloaded()
+  );
+  const [interlinearProgress, setInterlinearProgress] =
+    useState<InterlinearDownloadProgress | null>(null);
+
+  const downloadInterlinear = async () => {
+    setInterlinearProgress({ phase: 'downloading', progress: 0 });
+    try {
+      await downloadInterlinearDb((p) => setInterlinearProgress(p));
+      setInterlinearDownloaded(true);
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      Alert.alert(
+        'Interlinear data',
+        userFacingError(e, 'Couldn’t download interlinear data. Check your connection and try again.')
+      );
+    } finally {
+      setInterlinearProgress(null);
+    }
+  };
+
+  const removeInterlinear = () => {
+    Alert.alert('Remove interlinear data?', 'You can download it again any time.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          deleteInterlinearDbFile();
+          clearInterlinearDb();
+          setInterlinearDownloaded(false);
+        },
+      },
+    ]);
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top', 'bottom']}>
@@ -133,6 +178,49 @@ export default function SettingsScreen() {
               );
             })}
           </View>
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
+          Study data
+        </Text>
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
+            Interlinear (Greek/Hebrew)
+          </Text>
+          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
+            Original-language text, glosses, and Strong&apos;s numbers for every verse.
+            Optional — about 90 MB, downloaded once, works offline afterward.
+          </Text>
+          {interlinearProgress ? (
+            <View style={{ marginTop: 12 }}>
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    { backgroundColor: colors.accent, width: `${Math.max(4, interlinearProgress.progress)}%` },
+                  ]}
+                />
+              </View>
+              <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12, marginTop: 6 }}>
+                Downloading… {interlinearProgress.progress}%
+              </Text>
+            </View>
+          ) : interlinearDownloaded ? (
+            <>
+              <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12, marginTop: 8 }}>
+                Downloaded · {interlinearDbSizeLabel()}
+              </Text>
+              <Pressable onPress={removeInterlinear} style={{ marginTop: 10 }}>
+                <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Remove</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable onPress={() => void downloadInterlinear()} style={{ marginTop: 10 }}>
+              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Download</Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -384,4 +472,11 @@ const styles = StyleSheet.create({
     fontFamily: fonts.ui,
     fontSize: 15,
   },
+  progressTrack: {
+    height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(120,120,120,0.25)',
+  },
+  progressFill: { height: 4, borderRadius: 2 },
 });

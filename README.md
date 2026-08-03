@@ -115,10 +115,16 @@ SHA-256. The generated databases are ignored by Git:
 
 Generated `.db` files are never committed to normal Git history.
 
-- EAS fetches the pinned Bible sources before dependency installation and
-  generates/validates `bible.db` after dependencies are installed.
-- `interlinear.db` is published as a versioned public GitHub release asset and
-  downloaded only when the user enables Interlinear.
+- `bible.db` (~87 MB) is bundled with the app. EAS fetches the pinned Bible
+  sources before dependency installation and generates/validates it after
+  dependencies are installed.
+- `interlinear.db` (~90 MB) is **not** bundled. After running
+  `build:interlinear`, upload it as an asset on a GitHub release tagged to
+  match `INTERLINEAR_DB_RELEASE_URL` in
+  [`src/database/interlinear/download.ts`](src/database/interlinear/download.ts)
+  (currently `interlinear-db-v1`). The app downloads it on demand, once, the
+  first time a user turns on Interlinear (in the Bible reader or Settings →
+  Study data), and stores it in app document storage.
 
 See [ATTRIBUTION.md](ATTRIBUTION.md) for the full list of bundled data sources
 and licenses (public-domain translations and lexicons only — no copyrighted

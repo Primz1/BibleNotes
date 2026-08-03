@@ -27,6 +27,10 @@ import { AppErrorBoundary } from '@/src/components/AppErrorBoundary';
 import { initDatabase } from '@/src/database';
 import { setBibleDb } from '@/src/database/bible';
 import { setInterlinearDb } from '@/src/database/interlinear';
+import {
+  isInterlinearDbDownloaded,
+  openInterlinearDbFile,
+} from '@/src/database/interlinear/download';
 import { LexiconSheet } from '@/src/features/lexicon/LexiconSheet';
 import { hydrateNoteUi } from '@/src/features/notes/noteUiStore';
 import { hydrateTheme, useSettingsStore } from '@/src/features/settings/store';
@@ -62,15 +66,7 @@ export const unstable_settings = {
 
 SplashScreen.preventAutoHideAsync();
 
-function BibleDbBridge({ children }: { children: ReactNode }) {
-  const db = useSQLiteContext();
-  useEffect(() => {
-    setBibleDb(db);
-  }, [db]);
-  return <>{children}</>;
-}
-
-function InterlinearDbBridge({
+function BibleDbBridge({
   children,
   onReady,
 }: {
@@ -79,7 +75,7 @@ function InterlinearDbBridge({
 }) {
   const db = useSQLiteContext();
   useEffect(() => {
-    setInterlinearDb(db);
+    setBibleDb(db);
     onReady();
   }, [db, onReady]);
   return <>{children}</>;
@@ -88,11 +84,11 @@ function InterlinearDbBridge({
 function RootLayout() {
   const ref = useNavigationContainerRef();
   const [appDbReady, setAppDbReady] = useState(false);
-  const [bundledDbReady, setBundledDbReady] = useState(false);
+  const [bibleDbReady, setBibleDbReady] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const themeHydrated = useSettingsStore((s) => s.themeHydrated);
 
-  const markBundledDbReady = useCallback(() => setBundledDbReady(true), []);
+  const markBibleDbReady = useCallback(() => setBibleDbReady(true), []);
 
   const [fontsLoaded, fontError] = useFonts({
     Literata_400Regular,
@@ -139,14 +135,33 @@ function RootLayout() {
     };
   }, []);
 
-  // The bundled Bible/interlinear databases are ~180 MB and are copied out of
-  // assets on first launch; keep the splash up until then or we flash a blank
-  // screen while SQLiteProvider renders null.
+  // Interlinear is an optional download (see src/database/interlinear/download.ts);
+  // only open it here if a previous session already fetched it. Non-blocking —
+  // never gates the splash screen or app startup.
   useEffect(() => {
-    if (fontsLoaded && themeHydrated && (dbError || (appDbReady && bundledDbReady))) {
+    if (!appDbReady) return;
+    if (!isInterlinearDbDownloaded()) return;
+    let cancelled = false;
+    openInterlinearDbFile()
+      .then((db) => {
+        if (!cancelled) setInterlinearDb(db);
+      })
+      .catch((e) => {
+        if (__DEV__) console.error('[Interlinear]', e);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [appDbReady]);
+
+  // The bundled Bible database is ~87 MB and is copied out of assets on first
+  // launch; keep the splash up until then or we flash a blank screen while
+  // SQLiteProvider renders null.
+  useEffect(() => {
+    if (fontsLoaded && themeHydrated && (dbError || (appDbReady && bibleDbReady))) {
       SplashScreen.hideAsync();
     }
-  }, [fontsLoaded, themeHydrated, appDbReady, bundledDbReady, dbError]);
+  }, [fontsLoaded, themeHydrated, appDbReady, bibleDbReady, dbError]);
 
   if (!fontsLoaded || !themeHydrated) return null;
 
@@ -175,17 +190,11 @@ function RootLayout() {
       <SQLiteProvider
         databaseName="bible.db"
         assetSource={{ assetId: require('../assets/bible/bible.db') }}>
-        <BibleDbBridge>
-          <SQLiteProvider
-            databaseName="interlinear.db"
-            assetSource={{ assetId: require('../assets/bible/interlinear.db') }}>
-            <InterlinearDbBridge onReady={markBundledDbReady}>
-              <AppThemeProvider>
-                <RootNav />
-                <LexiconSheet />
-              </AppThemeProvider>
-            </InterlinearDbBridge>
-          </SQLiteProvider>
+        <BibleDbBridge onReady={markBibleDbReady}>
+          <AppThemeProvider>
+            <RootNav />
+            <LexiconSheet />
+          </AppThemeProvider>
         </BibleDbBridge>
       </SQLiteProvider>
     </GestureHandlerRootView>

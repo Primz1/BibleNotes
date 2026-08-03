@@ -28,6 +28,11 @@ import {
 } from '@/src/database/bible/queries';
 import { getInterlinearDb } from '@/src/database/interlinear';
 import {
+  downloadInterlinearDb,
+  isInterlinearDbDownloaded,
+  type InterlinearDownloadProgress,
+} from '@/src/database/interlinear/download';
+import {
   getInterlinearChapter,
   type InterlinearVerse,
 } from '@/src/database/interlinear/queries';
@@ -117,6 +122,13 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const [notesByVerse, setNotesByVerse] = useState<Map<number, NoteHit[]>>(new Map());
   const [interlinear, setInterlinear] = useState(false);
   const [interlinearVerses, setInterlinearVerses] = useState<InterlinearVerse[]>([]);
+  const [interlinearAvailable, setInterlinearAvailable] = useState(() =>
+    isInterlinearDbDownloaded()
+  );
+  const [downloadPromptOpen, setDownloadPromptOpen] = useState(false);
+  const [downloadProgress, setDownloadProgress] =
+    useState<InterlinearDownloadProgress | null>(null);
+  const [downloadErrorMsg, setDownloadErrorMsg] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBook, setPickerBook] = useState<number | null>(null);
   const [selectedVerse, setSelectedVerse] = useState<VerseRow | null>(null);
@@ -210,6 +222,39 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     ? notesByVerse.get(selectedVerse.verse) ?? []
     : [];
 
+  const toggleInterlinear = useCallback(() => {
+    if (interlinear) {
+      setInterlinear(false);
+      return;
+    }
+    if (!interlinearAvailable) {
+      setDownloadErrorMsg(null);
+      setDownloadPromptOpen(true);
+      return;
+    }
+    setInterlinear(true);
+    if (translation !== 'BSB') setTranslation('BSB');
+  }, [interlinear, interlinearAvailable, translation, setTranslation]);
+
+  const startInterlinearDownload = useCallback(async () => {
+    setDownloadErrorMsg(null);
+    setDownloadProgress({ phase: 'downloading', progress: 0 });
+    try {
+      await downloadInterlinearDb((p) => setDownloadProgress(p));
+      setInterlinearAvailable(true);
+      setDownloadPromptOpen(false);
+      setInterlinear(true);
+      if (translation !== 'BSB') setTranslation('BSB');
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      setDownloadErrorMsg(
+        userFacingError(e, 'Couldn’t download interlinear data. Check your connection and try again.')
+      );
+    } finally {
+      setDownloadProgress(null);
+    }
+  }, [translation, setTranslation]);
+
   return (
     <View style={[styles.wrap, { backgroundColor: colors.bg }]}>
       {!compact ? (
@@ -230,13 +275,11 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
           </Pressable>
           <View style={styles.headerRight}>
             <Pressable
-              onPress={() => {
-                setInterlinear((v) => !v);
-                if (!interlinear && translation !== 'BSB') setTranslation('BSB');
-              }}
+              onPress={toggleInterlinear}
               hitSlop={12}
               style={styles.headerAction}
-              accessibilityLabel="Toggle interlinear">
+              accessibilityLabel="Toggle interlinear"
+              accessibilityRole="button">
               <Text
                 style={{
                   color: interlinear ? colors.accent : colors.inkMuted,
@@ -548,6 +591,88 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         </Pressable>
       </Modal>
 
+      <Modal
+        visible={downloadPromptOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!downloadProgress) setDownloadPromptOpen(false);
+        }}>
+        <Pressable
+          style={styles.actionBackdrop}
+          onPress={() => {
+            if (!downloadProgress) setDownloadPromptOpen(false);
+          }}>
+          <Pressable
+            style={[styles.actionSheet, { backgroundColor: colors.surface }]}
+            onPress={(e) => e.stopPropagation()}>
+            <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 16 }}>
+              Download interlinear text
+            </Text>
+            <Text
+              style={{
+                color: colors.inkMuted,
+                fontFamily: fonts.ui,
+                fontSize: 13,
+                marginTop: 6,
+                marginBottom: 4,
+              }}>
+              Original-language Greek/Hebrew, glosses, and Strong&apos;s numbers for every
+              verse — about 90 MB, one-time download, works offline afterward.
+            </Text>
+            {downloadProgress ? (
+              <View style={{ marginTop: 12 }}>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: colors.accent,
+                        width: `${Math.max(4, downloadProgress.progress)}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                <Text
+                  style={{
+                    color: colors.inkMuted,
+                    fontFamily: fonts.ui,
+                    fontSize: 12,
+                    marginTop: 6,
+                  }}>
+                  Downloading… {downloadProgress.progress}%
+                </Text>
+              </View>
+            ) : (
+              <>
+                {downloadErrorMsg ? (
+                  <Text
+                    style={{
+                      color: colors.accent,
+                      fontFamily: fonts.ui,
+                      fontSize: 12,
+                      marginTop: 4,
+                      marginBottom: 4,
+                    }}>
+                    {downloadErrorMsg}
+                  </Text>
+                ) : null}
+                <Pressable onPress={() => void startInterlinearDownload()} style={styles.actionRow}>
+                  <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
+                    Download now
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setDownloadPromptOpen(false)}
+                  style={styles.actionRow}>
+                  <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui }}>Not now</Text>
+                </Pressable>
+              </>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <TranslationPicker
         visible={translationOpen}
         currentId={translation}
@@ -657,6 +782,13 @@ const styles = StyleSheet.create({
     paddingBottom: 36,
   },
   actionRow: { paddingVertical: 14 },
+  progressTrack: {
+    height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(120,120,120,0.25)',
+  },
+  progressFill: { height: 4, borderRadius: 2 },
   centerState: {
     flex: 1,
     alignItems: 'center',

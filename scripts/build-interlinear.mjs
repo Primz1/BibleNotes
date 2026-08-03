@@ -479,6 +479,7 @@ function main() {
     CREATE INDEX idx_tokens_strongs ON tokens(strongs);
     CREATE INDEX idx_verses_ref ON verses(book_id, chapter, verse);
   `);
+  db.pragma('user_version = 1');
 
   // Validation
   const unresolved = db
@@ -489,6 +490,8 @@ function main() {
     )
     .get().c;
   console.log(`Validation unresolved strongs: ${unresolved}`);
+  const integrity = db.pragma('integrity_check', { simple: true });
+  console.log(`Validation integrity: ${integrity}`);
 
   db.close();
   if (fs.existsSync(outPath)) {
@@ -503,7 +506,7 @@ function main() {
   fs.renameSync(tmpPath, outPath);
   const mb = (fs.statSync(outPath).size / (1024 * 1024)).toFixed(2);
   console.log(`Wrote ${outPath} (${mb} MB)`);
-  if (unresolved !== 0) process.exitCode = 1;
+  if (unresolved !== 0 || integrity !== 'ok') process.exitCode = 1;
 }
 
 main();

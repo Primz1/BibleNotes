@@ -1,4 +1,4 @@
-import { formatReference, resolveBookId } from './bookNames';
+import { formatReference, getBookById, resolveBookId } from './bookNames';
 import type { ParsedReference } from './parseReference';
 
 export type SpokenConfidence = 'high' | 'medium' | 'low';
@@ -115,7 +115,7 @@ export function wordsToNumber(raw: string): number | null {
   }
 
   total += current;
-  if (!saw || total < 1 || total > 176) return null;
+  if (!saw || total < 0 || total > 176) return null;
   return total;
 }
 
@@ -202,6 +202,20 @@ function tryParseAfterBook(
     };
   }
 
+  // a2. bare N verse(s) M [through|to P] — no "chapter" keyword, e.g. "Psalm 119 verse 11"
+  m = s.match(/^(\d+)\s+(?:verses?|verse)\s+(\d+)(?:\s+(?:through|to|-)\s+(\d+))?/i);
+  if (m) {
+    return {
+      bookId,
+      chapter: Number(m[1]),
+      verseStart: Number(m[2]),
+      verseEnd: m[3] ? Number(m[3]) : undefined,
+      confidence: 'high',
+      raw,
+      index,
+    };
+  }
+
   // b. bare N M [through|to P]
   m = s.match(/^(\d+)\s+(\d+)(?:\s+(?:through|to|-)\s+(\d+))?/);
   if (m) {
@@ -258,6 +272,9 @@ export function parseSpokenReference(input: string): SpokenReference | null {
   }
 
   if (!best) return null;
+
+  const bookMeta = getBookById(best.bookId);
+  if (bookMeta && best.chapter > bookMeta.chapterCount) return null;
 
   const hasExplicitVerse =
     best.confidence === 'high' ||

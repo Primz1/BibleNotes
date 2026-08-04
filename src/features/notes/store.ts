@@ -1,9 +1,11 @@
 import { create } from 'zustand';
+import * as Sentry from '@sentry/react-native';
 
 import { getAppDb } from '@/src/database';
 import * as notesDb from '@/src/database/app/notes';
 import type { EditorDocument } from '@/src/types/blocks';
 import type { Note, NoteListItem, NoteTemplate } from '@/src/types/models';
+import { userFacingError } from '@/src/utils/userFacingError';
 
 type NotesState = {
   notes: NoteListItem[];
@@ -11,6 +13,7 @@ type NotesState = {
   loading: boolean;
   saving: boolean;
   saved: boolean;
+  error: string | null;
   filterFolderId: string | null;
   filterTagId: string | null;
   favoritesOnly: boolean;
@@ -45,6 +48,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   loading: false,
   saving: false,
   saved: true,
+  error: null,
   filterFolderId: null,
   filterTagId: null,
   favoritesOnly: false,
@@ -65,7 +69,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   loadNotes: async () => {
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const db = await getAppDb();
       const { filterFolderId, filterTagId, favoritesOnly } = get();
@@ -74,10 +78,11 @@ export const useNotesStore = create<NotesState>((set, get) => ({
         tagId: filterTagId,
         favoritesOnly,
       });
-      set({ notes, loading: false });
-    } catch (error) {
-      set({ loading: false });
-      throw error;
+      set({ notes, loading: false, error: null });
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      Sentry.captureException(e);
+      set({ loading: false, error: userFacingError(e, 'Couldn’t load your notes.') });
     }
   },
 

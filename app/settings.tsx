@@ -5,7 +5,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -24,7 +23,6 @@ import { useBibleStore } from '@/src/features/bible/store';
 import { TRANSLATIONS } from '@/src/features/bible/translations';
 import { useSettingsStore } from '@/src/features/settings/store';
 import { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
-import { useSyncStore } from '@/src/features/sync/store';
 import type { ThemePreference } from '@/src/types/models';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
@@ -47,21 +45,6 @@ export default function SettingsScreen() {
   const setWhisperModel = useSettingsStore((s) => s.setWhisperModel);
   const translation = useBibleStore((s) => s.translation);
   const setTranslation = useBibleStore((s) => s.setTranslation);
-
-  const pbUrl = useSyncStore((s) => s.pbUrl);
-  const setPbUrl = useSyncStore((s) => s.setPbUrl);
-  const email = useSyncStore((s) => s.email);
-  const status = useSyncStore((s) => s.status);
-  const message = useSyncStore((s) => s.message);
-  const signIn = useSyncStore((s) => s.signIn);
-  const signUp = useSyncStore((s) => s.signUp);
-  const signInAnonymous = useSyncStore((s) => s.signInAnonymous);
-  const signOut = useSyncStore((s) => s.signOut);
-  const syncNow = useSyncStore((s) => s.syncNow);
-
-  const [authEmail, setAuthEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [urlDraft, setUrlDraft] = useState(pbUrl);
 
   const [interlinearDownloaded, setInterlinearDownloaded] = useState(() =>
     isInterlinearDbDownloaded()
@@ -226,80 +209,14 @@ export default function SettingsScreen() {
 
       <View style={styles.section}>
         <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Sync & account
+          Sync
         </Text>
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, marginBottom: 8 }}>
-            {message}
+          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Local only for now</Text>
+          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
+            Your notes stay on this device. Cloud sync isn&apos;t available yet — there&apos;s no
+            account to create and nothing to configure here.
           </Text>
-          <TextInput
-            value={urlDraft}
-            onChangeText={setUrlDraft}
-            onBlur={() => setPbUrl(urlDraft.trim())}
-            placeholder="PocketBase URL (optional)"
-            placeholderTextColor={colors.inkFaint}
-            autoCapitalize="none"
-            style={[styles.input, { color: colors.ink, borderColor: colors.line }]}
-          />
-          {!email ? (
-            <>
-              <TextInput
-                value={authEmail}
-                onChangeText={setAuthEmail}
-                placeholder="Email"
-                placeholderTextColor={colors.inkFaint}
-                autoCapitalize="none"
-                style={[styles.input, { color: colors.ink, borderColor: colors.line, marginTop: 8 }]}
-              />
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                placeholder="Password"
-                placeholderTextColor={colors.inkFaint}
-                secureTextEntry
-                style={[styles.input, { color: colors.ink, borderColor: colors.line, marginTop: 8 }]}
-              />
-              <Pressable
-                onPress={() =>
-                  void signIn(authEmail, password).catch((e) => {
-                    if (__DEV__) console.error(e);
-                    Alert.alert('Sign in', userFacingError(e, 'Couldn’t sign in. Check your details and try again.'));
-                  })
-                }
-                style={{ marginTop: 12 }}>
-                <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Sign in</Text>
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  void signUp(authEmail, password).catch((e) => {
-                    if (__DEV__) console.error(e);
-                    Alert.alert('Sign up', userFacingError(e, 'Couldn’t create the account. Try again.'));
-                  })
-                }
-                style={{ marginTop: 10 }}>
-                <Text style={{ color: colors.inkMuted, fontFamily: fonts.uiMedium }}>
-                  Create account
-                </Text>
-              </Pressable>
-              <Pressable onPress={() => void signInAnonymous()} style={{ marginTop: 10 }}>
-                <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
-                  Continue without an account
-                </Text>
-              </Pressable>
-            </>
-          ) : (
-            <>
-              <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>{email}</Text>
-              <Pressable onPress={() => void syncNow()} style={{ marginTop: 12 }}>
-                <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-                  {status === 'syncing' ? 'Syncing…' : 'Sync now'}
-                </Text>
-              </Pressable>
-              <Pressable onPress={signOut} style={{ marginTop: 10 }}>
-                <Text style={{ color: colors.inkMuted, fontFamily: fonts.uiMedium }}>Sign out</Text>
-              </Pressable>
-            </>
-          )}
         </View>
       </View>
 
@@ -463,14 +380,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 12,
     gap: 2,
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.input,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontFamily: fonts.ui,
-    fontSize: 15,
   },
   progressTrack: {
     height: 4,

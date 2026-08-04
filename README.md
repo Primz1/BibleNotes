@@ -110,6 +110,7 @@ SHA-256. The generated databases are ignored by Git:
 | `npm run fetch:bible-sources` | Download and verify raw Bible/lexicon sources |
 | `npm run build:bible` | Build `assets/bible/bible.db` |
 | `npm run build:interlinear` | Build `assets/bible/interlinear.db` |
+| `npm run check:contrast` | Headless WCAG contrast check for `src/theme/tokens.ts` |
 
 ## Database delivery
 
@@ -125,6 +126,26 @@ Generated `.db` files are never committed to normal Git history.
   (currently `interlinear-db-v1`). The app downloads it on demand, once, the
   first time a user turns on Interlinear (in the Bible reader or Settings →
   Study data), and stores it in app document storage.
+
+Deferring `interlinear.db` roughly halves the first-launch app-storage
+footprint. Measured (not estimated) release build, `arm64-v8a` only —
+the architecture virtually all modern Android phones use —
+via `expo prebuild --platform android && cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a`:
+
+- **~93.9 MB** app-only install (`app-release.apk`, single-ABI), versus
+  ~180 MB before both databases were bundled in the app.
+- A `assembleRelease` with no ABI filter produces a universal APK bundling
+  all four architectures (~167 MB) — that's not what a real device
+  downloads; Google Play (or `bundleRelease` + Play App Signing) delivers
+  only the one architecture a device needs, hence measuring the
+  single-ABI number above instead.
+
+This had to be measured from a working tree *outside* OneDrive —
+building locally from a OneDrive-synced folder consistently failed with a
+native-build ninja error (`manifest 'build.ninja' still dirty after 100
+tries`), the same class of issue OneDrive's background sync already causes
+for git (see the note above about keeping the working tree outside a
+live-sync folder). Moving the repo to a non-synced path resolved it.
 
 See [ATTRIBUTION.md](ATTRIBUTION.md) for the full list of bundled data sources
 and licenses (public-domain translations and lexicons only — no copyrighted

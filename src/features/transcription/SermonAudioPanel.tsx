@@ -5,6 +5,7 @@ import {
   setAudioModeAsync,
   type AudioPlayer,
 } from 'expo-audio';
+import * as Sentry from '@sentry/react-native';
 
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { getAppDb } from '@/src/database';
@@ -156,6 +157,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         player.play();
       } catch (e) {
         stopPlayback();
+        Sentry.captureException(e);
         showNotice('Playback', userFacingError(e, 'Couldn’t play this recording.'));
       }
     },
@@ -194,6 +196,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         void runTranscribe(stub.id, localPath);
       }
     } catch (e) {
+      Sentry.captureException(e);
       showNotice('Audio', userFacingError(e, 'Couldn’t save the recording.'));
     }
   };
@@ -213,6 +216,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       });
       await reload();
     } catch (e) {
+      Sentry.captureException(e);
       showNotice('Audio', userFacingError(e, 'Couldn’t delete the recording.'));
     }
   };
@@ -261,6 +265,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       // No enrichment / success chatter sheets — attachment preview + verse strip are enough
     } catch (e) {
       if (__DEV__) console.error(e);
+      Sentry.captureException(e);
       showNotice(
         'Transcription failed',
         userFacingError(e, 'Couldn’t finish transcription. Try again.')

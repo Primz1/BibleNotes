@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { Platform } from 'react-native';
 
 import { backfillNoteReferences } from '@/src/database/app/references';
 
@@ -99,29 +100,7 @@ CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
 END;
 `;
 
-export async function migrateAppDb(db: SQLiteDatabase): Promise<void> {
-  await db.execAsync(APP_SCHEMA_SQL);
-
-  const row = await db.getFirstAsync<{ value: string }>(
-    `SELECT value FROM app_meta WHERE key = 'schema_version'`
-  );
-  const version = row ? Number(row.value) : 0;
-
-  if (version < 1) {
-    // FTS may already exist from a partial init — ignore "already exists" style failures carefully
-    try {
-      await db.execAsync(FTS_SQL);
-    } catch {
-      // If FTS already partially created, continue
-    }
-    await db.runAsync(
-      `INSERT INTO app_meta (key, value) VALUES ('schema_version', '1')
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    );
-  }
-
-  if (version < 2) {
-    await db.execAsync(`
+const ATTACHMENTS_SQL = `
 CREATE TABLE IF NOT EXISTS attachments (
   id             TEXT PRIMARY KEY,
   note_id        TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -133,15 +112,9 @@ CREATE TABLE IF NOT EXISTS attachments (
   transcribed_at INTEGER,
   created_at     INTEGER NOT NULL
 );
-`);
-    await db.runAsync(
-      `INSERT INTO app_meta (key, value) VALUES ('schema_version', '2')
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    );
-  }
+`;
 
-  if (version < 3) {
-    await db.execAsync(`
+const INDEXES_SQL = `
 CREATE INDEX IF NOT EXISTS idx_note_refs_passage
   ON note_references(book_id, chapter, verse_start);
 CREATE INDEX IF NOT EXISTS idx_note_refs_note
@@ -150,11 +123,81 @@ CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id);
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_favorite ON notes(favorite);
 CREATE INDEX IF NOT EXISTS idx_attachments_note ON attachments(note_id);
-`);
-    await backfillNoteReferences(db);
-    await db.runAsync(
-      `INSERT INTO app_meta (key, value) VALUES ('schema_version', '3')
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+`;
+
+type MigrationStep = {
+  version: number;
+  run: (txn: SQLiteDatabase) => Promise<void>;
+};
+
+const STEPS: MigrationStep[] = [
+  {
+    version: 1,
+    run: async (txn) => {
+      // FTS may already exist from a partial init — ignore "already exists" style failures carefully
+      try {
+        await txn.execAsync(FTS_SQL);
+      } catch {
+        // If FTS already partially created, continue
+      }
+    },
+  },
+  {
+    version: 2,
+    run: async (txn) => {
+      await txn.execAsync(ATTACHMENTS_SQL);
+    },
+  },
+  {
+    version: 3,
+    run: async (txn) => {
+      await txn.execAsync(INDEXES_SQL);
+      await backfillNoteReferences(txn);
+    },
+  },
+];
+
+/**
+ * Runs a migration step atomically. `withExclusiveTransactionAsync` opens a
+ * second dedicated connection and hands it to `run` as `txn` — every query
+ * inside must go through that `txn`, not the outer `db`, or a nested BEGIN
+ * throws. It isn't supported on web, so fall back to a same-connection
+ * `withTransactionAsync` there; steps never start their own nested
+ * transaction (they call the *Unsafe reference-sync variant), so both paths
+ * are safe.
+ */
+async function runMigrationStep(db: SQLiteDatabase, step: MigrationStep): Promise<void> {
+  const runAndBumpVersion = async (txn: SQLiteDatabase) => {
+    await step.run(txn);
+    await txn.runAsync(
+      `INSERT INTO app_meta (key, value) VALUES ('schema_version', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [String(step.version)]
     );
+  };
+
+  if (Platform.OS === 'web') {
+    await db.withTransactionAsync(() => runAndBumpVersion(db));
+    return;
+  }
+  await db.withExclusiveTransactionAsync(runAndBumpVersion);
+}
+
+export async function migrateAppDb(db: SQLiteDatabase): Promise<void> {
+  // Idempotent base schema — safe to run on every open regardless of version.
+  await db.execAsync(APP_SCHEMA_SQL);
+
+  const row = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM app_meta WHERE key = 'schema_version'`
+  );
+  let version = row ? Number(row.value) : 0;
+
+  for (const step of STEPS) {
+    if (version >= step.version) continue;
+    // Each step's DDL + data migration + version bump commit or roll back
+    // together — a throw anywhere leaves schema_version exactly where it
+    // was, so a fixed retry is always safe.
+    await runMigrationStep(db, step);
+    version = step.version;
   }
 }

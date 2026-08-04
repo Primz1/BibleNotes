@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  FlatList,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { Search as SearchIcon, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -17,11 +17,15 @@ import { getBibleDb } from '@/src/database/bible';
 import { getVerses, searchVerses, type VerseRow } from '@/src/database/bible/queries';
 import { useBibleStore } from '@/src/features/bible/store';
 import { useNotesStore } from '@/src/features/notes/store';
+import { StudyPanel } from '@/src/features/study/StudyPanel';
+import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
 import { formatReference } from '@/src/utils/bookNames';
 import { parseReference } from '@/src/utils/parseReference';
 import { scaled } from '@/src/utils/scale';
+
+type SearchMode = 'notes' | 'bible' | 'study';
 
 type Row =
   | { kind: 'header'; id: string; label: string }
@@ -30,21 +34,43 @@ type Row =
   | ({ kind: 'verse'; listId: string } & VerseRow)
   | ({ kind: 'tag' } & TagSearchHit);
 
+const MODES: { id: SearchMode; label: string }[] = [
+  { id: 'notes', label: 'Notes' },
+  { id: 'bible', label: 'Bible' },
+  { id: 'study', label: 'Study' },
+];
+
 export default function SearchScreen() {
   const { colors } = useTheme();
   const router = useRouter();
   const setFilterTag = useNotesStore((s) => s.setFilterTag);
   const setPassage = useBibleStore((s) => s.setPassage);
   const translation = useBibleStore((s) => s.translation);
+  const [mode, setMode] = useState<SearchMode>('notes');
   const [query, setQuery] = useState('');
   const [notes, setNotes] = useState<NoteSearchHit[]>([]);
   const [tags, setTags] = useState<TagSearchHit[]>([]);
   const [verses, setVerses] = useState<VerseRow[]>([]);
   const [refVerses, setRefVerses] = useState<VerseRow[]>([]);
 
+  useEffect(() => {
+    if (useStudyLaunchStore.getState().consumeOpenSearchStudy()) {
+      setMode('study');
+    }
+  }, []);
+
+  const openSearchStudy = useStudyLaunchStore((s) => s.openSearchStudy);
+  useEffect(() => {
+    if (!openSearchStudy) return;
+    if (useStudyLaunchStore.getState().consumeOpenSearchStudy()) {
+      setMode('study');
+    }
+  }, [openSearchStudy]);
+
   const parsedRef = useMemo(() => parseReference(query), [query]);
 
   useEffect(() => {
+    if (mode === 'study') return;
     let cancelled = false;
     const handle = setTimeout(async () => {
       if (!query.trim()) {
@@ -59,8 +85,7 @@ export default function SearchScreen() {
 
       const bible = await getBibleDb();
 
-      // Jump-to-reference path for rushed "jn 3:16" / "ps23" typing.
-      if (parsedRef) {
+      if (parsedRef && mode === 'bible') {
         const rows = await getVerses(bible, {
           translation,
           bookId: parsedRef.bookId,
@@ -73,15 +98,22 @@ export default function SearchScreen() {
         setRefVerses([]);
       }
 
-      const db = await getAppDb();
-      const results = await searchAll(db, query);
-      // Skip noisy text search when the query is clearly a reference.
-      const verseHits = parsedRef
-        ? []
-        : await searchVerses(bible, query, translation, 20);
+      if (mode === 'notes') {
+        const db = await getAppDb();
+        const results = await searchAll(db, query);
+        if (!cancelled) {
+          setNotes(results.notes);
+          setTags(results.tags);
+          setVerses([]);
+        }
+        return;
+      }
+
+      // Bible mode
+      const verseHits = parsedRef ? [] : await searchVerses(bible, query, translation, 40);
       if (!cancelled) {
-        setNotes(results.notes);
-        setTags(results.tags);
+        setNotes([]);
+        setTags([]);
         setVerses(verseHits);
       }
     }, 90);
@@ -89,191 +121,267 @@ export default function SearchScreen() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, translation, parsedRef]);
+  }, [query, translation, parsedRef, mode]);
 
   const empty =
+    mode !== 'study' &&
     query.trim().length > 0 &&
     notes.length === 0 &&
     tags.length === 0 &&
     verses.length === 0 &&
     !parsedRef;
 
-  const data: Row[] = [
-    ...(parsedRef
-      ? [
-          {
-            kind: 'ref' as const,
-            id: 'jump-ref',
-            label: parsedRef.label,
-            bookId: parsedRef.bookId,
-            chapter: parsedRef.chapter,
-            verseStart: parsedRef.verseStart,
-          },
-        ]
-      : []),
-    ...refVerses.map((v) => ({ kind: 'verse' as const, listId: `ref-${v.id}`, ...v })),
-    ...(notes.length ? [{ kind: 'header' as const, id: 'h-notes', label: 'NOTES' }] : []),
-    ...notes.map((n) => ({ kind: 'note' as const, ...n })),
-    ...(verses.length ? [{ kind: 'header' as const, id: 'h-verses', label: 'SCRIPTURE' }] : []),
-    ...verses.map((v) => ({ kind: 'verse' as const, listId: `v-${v.id}`, ...v })),
-    ...(tags.length ? [{ kind: 'header' as const, id: 'h-tags', label: 'TAGS' }] : []),
-    ...tags.map((t) => ({ kind: 'tag' as const, ...t })),
-  ];
+  const data: Row[] = useMemo(() => {
+    if (mode === 'study') return [];
+    if (mode === 'notes') {
+      return [
+        ...(notes.length ? [{ kind: 'header' as const, id: 'h-notes', label: 'NOTES' }] : []),
+        ...notes.map((n) => ({ kind: 'note' as const, ...n })),
+        ...(tags.length ? [{ kind: 'header' as const, id: 'h-tags', label: 'TAGS' }] : []),
+        ...tags.map((t) => ({ kind: 'tag' as const, ...t })),
+      ];
+    }
+    return [
+      ...(parsedRef
+        ? [
+            {
+              kind: 'ref' as const,
+              id: 'jump-ref',
+              label: parsedRef.label,
+              bookId: parsedRef.bookId,
+              chapter: parsedRef.chapter,
+              verseStart: parsedRef.verseStart,
+            },
+          ]
+        : []),
+      ...refVerses.map((v) => ({ kind: 'verse' as const, listId: `ref-${v.id}`, ...v })),
+      ...(verses.length ? [{ kind: 'header' as const, id: 'h-verses', label: 'SCRIPTURE' }] : []),
+      ...verses.map((v) => ({ kind: 'verse' as const, listId: `v-${v.id}`, ...v })),
+    ];
+  }, [mode, notes, tags, verses, refVerses, parsedRef]);
 
-  const goToPassage = (bookId: number, chapter: number) => {
-    setPassage(bookId, chapter);
-    router.push('/(tabs)/bible');
-  };
+  const goToPassage = useCallback(
+    (bookId: number, chapter: number) => {
+      setPassage(bookId, chapter);
+      router.push('/(tabs)/bible');
+    },
+    [setPassage, router]
+  );
+
+  const renderRow = useCallback(
+    ({ item }: ListRenderItemInfo<Row>) => {
+      if (item.kind === 'header') {
+        return (
+          <Text style={[styles.group, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
+            {item.label}
+          </Text>
+        );
+      }
+      if (item.kind === 'ref') {
+        return (
+          <Pressable
+            onPress={() => goToPassage(item.bookId, item.chapter)}
+            style={[
+              styles.jump,
+              { backgroundColor: colors.accentTint, borderColor: colors.line },
+            ]}>
+            <Text style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
+              Go to {item.label}
+            </Text>
+          </Pressable>
+        );
+      }
+      if (item.kind === 'tag') {
+        return (
+          <Pressable
+            onPress={() => {
+              setFilterTag(item.id);
+              router.push('/(tabs)');
+            }}
+            style={styles.row}>
+            <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
+              #{item.name}{' '}
+              <Text style={{ color: colors.inkFaint }}>({item.count})</Text>
+            </Text>
+          </Pressable>
+        );
+      }
+      if (item.kind === 'verse') {
+        return (
+          <Pressable
+            onPress={() => goToPassage(item.book_id, item.chapter)}
+            style={[styles.row, { borderBottomColor: colors.line }]}>
+            <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
+              {formatReference(item.book_id, item.chapter, item.verse)}
+            </Text>
+            <Text
+              numberOfLines={2}
+              style={{
+                marginTop: 4,
+                color: colors.inkMuted,
+                fontFamily: fonts.reading,
+                fontSize: scaled(15),
+                lineHeight: scaled(22),
+              }}>
+              {item.text}
+            </Text>
+          </Pressable>
+        );
+      }
+      return (
+        <Pressable
+          onPress={() => router.push(`/note/${item.id}`)}
+          style={[styles.row, { borderBottomColor: colors.line }]}>
+          <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
+            {item.title}
+            {item.folderName ? (
+              <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui }}>
+                {'  · '}
+                {item.folderName}
+              </Text>
+            ) : null}
+          </Text>
+          {item.snippet ? (
+            <Text
+              numberOfLines={2}
+              style={{
+                marginTop: 4,
+                color: colors.inkMuted,
+                fontFamily: fonts.reading,
+                fontSize: scaled(15),
+                lineHeight: scaled(22),
+              }}>
+              {item.snippet}
+            </Text>
+          ) : null}
+        </Pressable>
+      );
+    },
+    [colors, goToPassage, router, setFilterTag]
+  );
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
-      <View
-        style={[
-          styles.field,
-          { backgroundColor: colors.surfaceSunken, borderColor: colors.line },
-        ]}>
-        <SearchIcon size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="John 3:16, a word, a tag…"
-          placeholderTextColor={colors.inkFaint}
-          autoFocus
-          autoCorrect={false}
-          autoCapitalize="none"
-          style={[styles.input, { color: colors.ink, fontFamily: fonts.ui }]}
-        />
-        {query ? (
-          <Pressable onPress={() => setQuery('')} hitSlop={8}>
-            <X size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {!query.trim() ? (
-        <View style={styles.idleBlock}>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 15, lineHeight: 22 }}>
-            Type a reference (jn 3:16), a word from Scripture, a note title, or a tag.
-          </Text>
-          <Pressable
-            onPress={() => router.push('/scripture-index')}
-            hitSlop={8}
-            style={{ marginTop: space[3] }}>
-            <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 14 }}>
-              Browse Scripture Index
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {empty ? (
-        <Text style={[styles.idle, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
-          Nothing matched &apos;{query.trim()}&apos; — try fewer letters or a book abbr.
-        </Text>
-      ) : null}
-
-      <FlatList
-        data={data}
-        keyExtractor={(item) =>
-          item.kind === 'verse' ? item.listId : item.id
-        }
-        contentContainerStyle={styles.list}
-        keyboardShouldPersistTaps="handled"
-        renderItem={({ item }) => {
-          if (item.kind === 'header') {
-            return (
-              <Text style={[styles.group, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-                {item.label}
-              </Text>
-            );
-          }
-          if (item.kind === 'ref') {
-            return (
-              <Pressable
-                onPress={() => goToPassage(item.bookId, item.chapter)}
-                style={[
-                  styles.jump,
-                  { backgroundColor: colors.accentTint, borderColor: colors.line },
-                ]}>
-                <Text style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
-                  Go to {item.label}
-                </Text>
-              </Pressable>
-            );
-          }
-          if (item.kind === 'tag') {
-            return (
-              <Pressable
-                onPress={() => {
-                  setFilterTag(item.id);
-                  router.push('/(tabs)');
-                }}
-                style={styles.row}>
-                <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
-                  #{item.name}{' '}
-                  <Text style={{ color: colors.inkFaint }}>({item.count})</Text>
-                </Text>
-              </Pressable>
-            );
-          }
-          if (item.kind === 'verse') {
-            return (
-              <Pressable
-                onPress={() => goToPassage(item.book_id, item.chapter)}
-                style={[styles.row, { borderBottomColor: colors.line }]}>
-                <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-                  {formatReference(item.book_id, item.chapter, item.verse)}
-                </Text>
-                <Text
-                  numberOfLines={2}
-                  style={{
-                    marginTop: 4,
-                    color: colors.inkMuted,
-                    fontFamily: fonts.reading,
-                    fontSize: scaled(15),
-                    lineHeight: scaled(22),
-                  }}>
-                  {item.text}
-                </Text>
-              </Pressable>
-            );
-          }
+      <View style={styles.modeRow} accessibilityRole="tablist">
+        {MODES.map((m) => {
+          const active = mode === m.id;
           return (
             <Pressable
-              onPress={() => router.push(`/note/${item.id}`)}
-              style={[styles.row, { borderBottomColor: colors.line }]}>
-              <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
-                {item.title}
-                {item.folderName ? (
-                  <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui }}>
-                    {'  · '}
-                    {item.folderName}
-                  </Text>
-                ) : null}
+              key={m.id}
+              onPress={() => setMode(m.id)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={[
+                styles.modeChip,
+                {
+                  backgroundColor: active ? colors.surface : colors.surfaceSunken,
+                  borderColor: active ? colors.line : 'transparent',
+                },
+              ]}>
+              <Text
+                style={{
+                  color: active ? colors.ink : colors.inkMuted,
+                  fontFamily: active ? fonts.uiSemiBold : fonts.uiMedium,
+                  fontSize: 14,
+                }}>
+                {m.label}
               </Text>
-              {item.snippet ? (
-                <Text
-                  numberOfLines={2}
-                  style={{
-                    marginTop: 4,
-                    color: colors.inkMuted,
-                    fontFamily: fonts.reading,
-                    fontSize: scaled(15),
-                    lineHeight: scaled(22),
-                  }}>
-                  {item.snippet}
-                </Text>
-              ) : null}
             </Pressable>
           );
-        }}
-      />
+        })}
+      </View>
+
+      {mode === 'study' ? (
+        <StudyPanel />
+      ) : (
+        <>
+          <View
+            style={[
+              styles.field,
+              { backgroundColor: colors.surfaceSunken, borderColor: colors.line },
+            ]}>
+            <SearchIcon size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={
+                mode === 'notes'
+                  ? 'Note title, tag, or phrase…'
+                  : 'John 3:16, a word in Scripture…'
+              }
+              placeholderTextColor={colors.inkFaint}
+              autoFocus
+              autoCorrect={false}
+              autoCapitalize="none"
+              style={[styles.input, { color: colors.ink, fontFamily: fonts.ui }]}
+            />
+            {query ? (
+              <Pressable onPress={() => setQuery('')} hitSlop={8}>
+                <X size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          {!query.trim() ? (
+            <View style={styles.idleBlock}>
+              <Text
+                style={{
+                  color: colors.inkFaint,
+                  fontFamily: fonts.ui,
+                  fontSize: 15,
+                  lineHeight: 22,
+                }}>
+                {mode === 'notes'
+                  ? 'Search your notes and tags.'
+                  : 'Type a reference (jn 3:16) or a word from Scripture.'}
+              </Text>
+              {mode === 'bible' ? (
+                <Pressable
+                  onPress={() => router.push('/scripture-index')}
+                  hitSlop={8}
+                  style={{ marginTop: space[3] }}>
+                  <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 14 }}>
+                    Browse Scripture Index
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          {empty ? (
+            <Text style={[styles.idle, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
+              Nothing matched &apos;{query.trim()}&apos; — try fewer letters or a book abbr.
+            </Text>
+          ) : null}
+
+          <FlashList
+            data={data}
+            keyExtractor={(item) => (item.kind === 'verse' ? item.listId : item.id)}
+            getItemType={(item) => item.kind}
+            contentContainerStyle={styles.list}
+            keyboardShouldPersistTaps="handled"
+            renderItem={renderRow}
+          />
+        </>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: space[3] },
+  modeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: space[5],
+    marginBottom: space[3],
+  },
+  modeChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   field: {
     marginHorizontal: space[5],
     marginBottom: space[3],

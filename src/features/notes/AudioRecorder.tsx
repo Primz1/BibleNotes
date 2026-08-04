@@ -6,6 +6,7 @@ import {
   useAudioStream,
 } from 'expo-audio';
 import { Mic, Square } from 'lucide-react-native';
+import * as Sentry from '@sentry/react-native';
 
 import { ActionSheet } from '@/src/components/ActionSheet';
 import {
@@ -85,6 +86,7 @@ export function AudioRecorder({ onSaved, canStart = true }: Props) {
     } catch (e) {
       writerRef.current?.cancel();
       writerRef.current = null;
+      Sentry.captureException(e);
       setNotice({
         title: 'Recording failed',
         message: userFacingError(e, 'Couldn’t start recording.'),
@@ -117,6 +119,7 @@ export function AudioRecorder({ onSaved, canStart = true }: Props) {
     } catch (e) {
       writerRef.current?.cancel();
       writerRef.current = null;
+      Sentry.captureException(e);
       setNotice({
         title: 'Recording failed',
         message: userFacingError(e, 'Couldn’t save the recording.'),

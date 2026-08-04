@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
-  FlatList,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
 import { BookOpen, MoreHorizontal, Search } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -30,6 +30,7 @@ export default function NotesHomeScreen() {
   const router = useRouter();
   const notes = useNotesStore((s) => s.notes);
   const loading = useNotesStore((s) => s.loading);
+  const error = useNotesStore((s) => s.error);
   const filterFolderId = useNotesStore((s) => s.filterFolderId);
   const favoritesOnly = useNotesStore((s) => s.favoritesOnly);
   const loadNotes = useNotesStore((s) => s.loadNotes);
@@ -118,7 +119,7 @@ export default function NotesHomeScreen() {
 
       <FolderPills pills={pills} activeId={activePill} onSelect={onSelectPill} />
 
-      <FlatList
+      <FlashList
         data={notes}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
@@ -128,6 +129,10 @@ export default function NotesHomeScreen() {
             <View style={styles.loading}>
               <InkSpinner size={28} color={colors.inkMuted} />
             </View>
+          ) : error ? (
+            <Pressable onPress={() => void loadNotes()}>
+              <EmptyState title="Something went wrong" body={`${error} Tap to try again.`} />
+            </Pressable>
           ) : (
             <EmptyState
               title="No notes yet — tap ＋ to start your first"

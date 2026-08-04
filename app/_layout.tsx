@@ -42,6 +42,12 @@ const navigationIntegration = Sentry.reactNavigationIntegration({
   enableTimeToInitialDisplay: !isRunningInExpoGo(),
 });
 
+// Sentry must never see note content, transcript text, or audio — only
+// whitelisted diagnostic keys are allowed through `extra`, and any
+// breadcrumb long enough to plausibly be free-text content is dropped.
+const SENTRY_EXTRA_ALLOWLIST = new Set(['screen', 'errorCode', 'dbVersion', 'phase']);
+const SENTRY_BREADCRUMB_MAX_LENGTH = 140;
+
 Sentry.init({
   dsn: process.env.EXPO_PUBLIC_SENTRY_DSN,
   environment: __DEV__ ? 'development' : 'production',
@@ -52,6 +58,21 @@ Sentry.init({
   replaysOnErrorSampleRate: 1.0,
   integrations: [navigationIntegration, Sentry.mobileReplayIntegration()],
   enableNativeFramesTracking: !isRunningInExpoGo(),
+  beforeSend(event) {
+    if (event.request) delete event.request.data;
+    if (event.extra) {
+      for (const key of Object.keys(event.extra)) {
+        if (!SENTRY_EXTRA_ALLOWLIST.has(key)) delete event.extra[key];
+      }
+    }
+    return event;
+  },
+  beforeBreadcrumb(breadcrumb) {
+    if (breadcrumb.message && breadcrumb.message.length > SENTRY_BREADCRUMB_MAX_LENGTH) {
+      return null;
+    }
+    return breadcrumb;
+  },
 });
 
 // whisper.rn → safe-buffer expects Node's Buffer
@@ -125,6 +146,7 @@ function RootLayout() {
         await initDatabase();
         if (!cancelled) setAppDbReady(true);
       } catch (e) {
+        Sentry.captureException(e);
         if (!cancelled) {
           setDbError(e instanceof Error ? e.message : 'Database failed to open');
         }
@@ -175,9 +197,10 @@ function RootLayout() {
           setAppDbReady(false);
           void initDatabase()
             .then(() => setAppDbReady(true))
-            .catch((e) =>
-              setDbError(e instanceof Error ? e.message : 'Database failed to open')
-            );
+            .catch((e) => {
+              Sentry.captureException(e);
+              setDbError(e instanceof Error ? e.message : 'Database failed to open');
+            });
         }}
       />
     );

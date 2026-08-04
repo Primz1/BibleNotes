@@ -24,6 +24,9 @@ import {
 } from '@/src/database/interlinear/queries';
 import { useBibleStore } from '@/src/features/bible/store';
 import { useLexiconStore } from '@/src/features/lexicon/store';
+import { openStudyForStrongs } from '@/src/features/study/StudyPanel';
+import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
+import { useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
 import { formatReference } from '@/src/utils/bookNames';
@@ -154,6 +157,29 @@ export function LexiconSheet() {
                 </Text>
               </View>
             ) : null}
+            {entry?.number ? (
+              <Pressable
+                onPress={() => {
+                  const number = entry.number;
+                  close();
+                  openStudyForStrongs(number);
+                  const noteId = useNoteUiStore.getState().currentNoteId;
+                  if (noteId) {
+                    router.push(`/note/${noteId}`);
+                  } else {
+                    useStudyLaunchStore.getState().requestStudy(number, { openSearch: true });
+                    router.push('/(tabs)/search');
+                  }
+                }}
+                style={[styles.studyBtn, { borderColor: colors.line, backgroundColor: colors.surfaceSunken }]}>
+                <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
+                  Study this word
+                </Text>
+                <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12, marginTop: 2 }}>
+                  Open root study for every tagged verse
+                </Text>
+              </Pressable>
+            ) : null}
             <Text
               style={[
                 styles.def,
@@ -274,6 +300,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: radius.chip,
+  },
+  studyBtn: {
+    marginTop: space[4],
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: radius.button,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   def: {
     ...type.reading,

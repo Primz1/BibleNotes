@@ -148,10 +148,12 @@ export async function noteHasReference(
 }
 
 /**
- * Replace note_references for a note from scripture blocks in the document
- * (mirrors wiki link sync).
+ * Replace note_references for a note from scripture blocks in the document —
+ * the raw delete+insert body, with no transaction of its own. Callers that
+ * already hold an open transaction (e.g. a migration step) must use this
+ * directly; everyone else should call `syncReferencesFromDocument`.
  */
-export async function syncReferencesFromDocument(
+async function syncReferencesFromDocumentUnsafe(
   db: SQLiteDatabase,
   noteId: string,
   document: EditorDocument,
@@ -181,28 +183,46 @@ export async function syncReferencesFromDocument(
     });
   }
 
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(`DELETE FROM note_references WHERE note_id = ?`, [noteId]);
-    for (const row of rows) {
-      await db.runAsync(
-        `INSERT INTO note_references (
-          id, note_id, book_id, chapter, verse_start, verse_end, translation
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          createId(),
-          noteId,
-          row.bookId,
-          row.chapter,
-          row.verseStart,
-          row.verseEnd,
-          translation,
-        ]
-      );
-    }
-  });
+  await db.runAsync(`DELETE FROM note_references WHERE note_id = ?`, [noteId]);
+  for (const row of rows) {
+    await db.runAsync(
+      `INSERT INTO note_references (
+        id, note_id, book_id, chapter, verse_start, verse_end, translation
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        createId(),
+        noteId,
+        row.bookId,
+        row.chapter,
+        row.verseStart,
+        row.verseEnd,
+        translation,
+      ]
+    );
+  }
 }
 
-/** One-shot: rebuild note_references from all non-deleted notes' scripture blocks. */
+/**
+ * Replace note_references for a note from scripture blocks in the document
+ * (mirrors wiki link sync). Wraps the update in its own transaction — do not
+ * call this from inside another transaction (use the unsafe variant there).
+ */
+export async function syncReferencesFromDocument(
+  db: SQLiteDatabase,
+  noteId: string,
+  document: EditorDocument,
+  translation = 'WEB'
+): Promise<void> {
+  await db.withTransactionAsync(() =>
+    syncReferencesFromDocumentUnsafe(db, noteId, document, translation)
+  );
+}
+
+/**
+ * One-shot: rebuild note_references from all non-deleted notes' scripture
+ * blocks. Called from inside a migration step, which already holds an open
+ * transaction on `db` — uses the unsafe variant to avoid nesting BEGIN.
+ */
 export async function backfillNoteReferences(db: SQLiteDatabase): Promise<void> {
   const notes = await db.getAllAsync<{ id: string; content: string }>(
     `SELECT id, content FROM notes WHERE deleted_at IS NULL`
@@ -210,7 +230,7 @@ export async function backfillNoteReferences(db: SQLiteDatabase): Promise<void> 
   for (const note of notes) {
     try {
       const doc = parseDocument(note.content);
-      await syncReferencesFromDocument(db, note.id, doc);
+      await syncReferencesFromDocumentUnsafe(db, note.id, doc);
     } catch {
       // Skip corrupt documents
     }

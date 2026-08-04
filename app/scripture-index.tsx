@@ -1,11 +1,11 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
-  SectionList,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { ChevronLeft } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -30,6 +30,10 @@ type Section = {
   data: ScriptureIndexEntry[];
 };
 
+type Row =
+  | { kind: 'header'; id: string; title: string }
+  | ({ kind: 'entry' } & ScriptureIndexEntry);
+
 function booksToSections(books: ScriptureIndexBook[]): Section[] {
   const sections: Section[] = [];
   for (const book of books) {
@@ -43,6 +47,20 @@ function booksToSections(books: ScriptureIndexBook[]): Section[] {
     }
   }
   return sections;
+}
+
+/** FlashList v2 has no first-class sections API — flatten into a tagged-union
+ * row array (headers + entries) the same way search.tsx's result list does,
+ * and track header indices separately for stickyHeaderIndices. */
+function flattenSections(sections: Section[]): Row[] {
+  const rows: Row[] = [];
+  for (const section of sections) {
+    rows.push({ kind: 'header', id: `h-${section.bookId}-${section.chapter}`, title: section.title });
+    for (const entry of section.data) {
+      rows.push({ kind: 'entry', ...entry });
+    }
+  }
+  return rows;
 }
 
 export default function ScriptureIndexScreen() {
@@ -79,6 +97,58 @@ export default function ScriptureIndexScreen() {
     }, [])
   );
 
+  const rows = useMemo(() => flattenSections(sections), [sections]);
+  const stickyHeaderIndices = useMemo(
+    () =>
+      rows.reduce<number[]>((acc, row, index) => {
+        if (row.kind === 'header') acc.push(index);
+        return acc;
+      }, []),
+    [rows]
+  );
+
+  const renderRow = useCallback(
+    ({ item }: ListRenderItemInfo<Row>) => {
+      if (item.kind === 'header') {
+        return (
+          <View style={[styles.sectionHeader, { backgroundColor: colors.bg }]}>
+            <Text
+              style={{
+                color: colors.inkMuted,
+                fontFamily: fonts.uiMedium,
+                fontSize: 13,
+                letterSpacing: 0.3,
+              }}>
+              {item.title}
+            </Text>
+          </View>
+        );
+      }
+      return (
+        <Pressable
+          onPress={() => router.push(`/note/${item.noteId}`)}
+          style={[styles.row, { borderBottomColor: colors.line }]}>
+          <Text
+            style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 13 }}
+            numberOfLines={1}>
+            {item.label}
+          </Text>
+          <Text
+            style={{
+              color: colors.ink,
+              fontFamily: fonts.ui,
+              fontSize: 15,
+              marginTop: 2,
+            }}
+            numberOfLines={1}>
+            {item.noteTitle}
+          </Text>
+        </Pressable>
+      );
+    },
+    [colors, router]
+  );
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
       <View style={styles.header}>
@@ -107,47 +177,17 @@ export default function ScriptureIndexScreen() {
           body="Add a scripture block or insert a verse from the Bible — they’ll show up here, grouped by book."
         />
       ) : (
-        <SectionList
-          sections={sections}
+        <FlashList
+          data={rows}
           keyExtractor={(item, index) =>
-            `${item.noteId}-${item.bookId}-${item.chapter}-${item.verseStart}-${index}`
+            item.kind === 'header'
+              ? item.id
+              : `${item.noteId}-${item.bookId}-${item.chapter}-${item.verseStart}-${index}`
           }
-          stickySectionHeadersEnabled
+          getItemType={(item) => item.kind}
+          stickyHeaderIndices={stickyHeaderIndices}
           contentContainerStyle={styles.list}
-          renderSectionHeader={({ section }) => (
-            <View style={[styles.sectionHeader, { backgroundColor: colors.bg }]}>
-              <Text
-                style={{
-                  color: colors.inkMuted,
-                  fontFamily: fonts.uiMedium,
-                  fontSize: 13,
-                  letterSpacing: 0.3,
-                }}>
-                {section.title}
-              </Text>
-            </View>
-          )}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => router.push(`/note/${item.noteId}`)}
-              style={[styles.row, { borderBottomColor: colors.line }]}>
-              <Text
-                style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 13 }}
-                numberOfLines={1}>
-                {item.label}
-              </Text>
-              <Text
-                style={{
-                  color: colors.ink,
-                  fontFamily: fonts.ui,
-                  fontSize: 15,
-                  marginTop: 2,
-                }}
-                numberOfLines={1}>
-                {item.noteTitle}
-              </Text>
-            </Pressable>
-          )}
+          renderItem={renderRow}
         />
       )}
     </SafeAreaView>

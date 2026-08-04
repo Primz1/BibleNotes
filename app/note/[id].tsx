@@ -17,6 +17,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Sentry from '@sentry/react-native';
 
 import { ThemeToggle } from '@/src/components/ThemeToggle';
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
@@ -130,6 +131,7 @@ export default function NoteEditorScreen() {
   const loadedId = useRef<string | null>(null);
   const bottomPaneMode = useNoteUiStore((s) => s.bottomPaneMode);
   const setBottomPaneMode = useNoteUiStore((s) => s.setBottomPaneMode);
+  const setCurrentNoteId = useNoteUiStore((s) => s.setCurrentNoteId);
 
   useEffect(() => {
     void hydrateNoteUi();
@@ -169,10 +171,12 @@ export default function NoteEditorScreen() {
         setPadEngaged(false);
         setTagDraft((note.tags ?? []).map((t) => t.name).join(', '));
         loadedId.current = note.id;
+        setCurrentNoteId(note.id);
         const db = await getAppDb();
         setBacklinks(await getBacklinks(db, note.id));
       } catch (e) {
         if (__DEV__) console.error(e);
+        Sentry.captureException(e);
         if (!cancelled) {
           setLoadError(userFacingError(e, 'Couldn’t open this note.'));
         }
@@ -181,9 +185,10 @@ export default function NoteEditorScreen() {
     return () => {
       cancelled = true;
       clearActiveNote();
+      // Keep currentNoteId — study capture destination survives leaving the editor.
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [id, openNote, clearActiveNote]);
+  }, [id, openNote, clearActiveNote, setCurrentNoteId]);
 
   const persist = useCallback(
     async (next: { title?: string; content?: EditorDocument; tagNames?: string[] }) => {
@@ -242,6 +247,29 @@ export default function NoteEditorScreen() {
     });
   };
 
+  const appendBlocks = useCallback(
+    (blocks: Block[]) => {
+      if (!document || !blocks.length) return;
+      onDocChange({
+        ...document,
+        blocks: [...document.blocks, ...blocks],
+      });
+    },
+    // onDocChange closes over document/title; intentional for live append.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [document]
+  );
+
+  const restoreDocument = useCallback((doc: EditorDocument) => {
+    setDocument(doc);
+    scheduleSave({ title, content: doc });
+  }, [scheduleSave, title]);
+
+  const closeNote = () => {
+    setCurrentNoteId(null);
+    router.back();
+  };
+
   const onTagsBlur = () => {
     const tagNames = tagDraft
       .split(/[,#]/)
@@ -275,6 +303,7 @@ export default function NoteEditorScreen() {
       }
     } catch (e) {
       if (__DEV__) console.error(e);
+      Sentry.captureException(e);
       setNotice({
         title: 'Export',
         message: userFacingError(e, 'Couldn’t export this note.'),
@@ -387,6 +416,10 @@ export default function NoteEditorScreen() {
       label: bottomPaneMode === 'bible' ? 'Bible · current' : 'Bible',
       onPress: () => setBottomPaneMode('bible'),
     },
+    {
+      label: bottomPaneMode === 'study' ? 'Study · current' : 'Study',
+      onPress: () => setBottomPaneMode('study'),
+    },
   ];
 
   if (loadError) {
@@ -450,7 +483,7 @@ export default function NoteEditorScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.topBar}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={closeNote}
             style={styles.back}
             hitSlop={8}
             accessibilityLabel="Back">
@@ -487,17 +520,21 @@ export default function NoteEditorScreen() {
           document={document}
           onDocumentChange={onDocChange}
           onInsertVerse={insertScriptureLabel}
+          onAppendBlocks={appendBlocks}
+          onRestoreDocument={restoreDocument}
           splitAreaHeight={splitAreaHeight}
-          onSplitAreaLayout={onSplitAreaLayout}>
+          onSplitAreaLayout={onSplitAreaLayout}
+          keyboardOffset={bottomPaneMode === 'none' ? 0 : Platform.OS === 'ios' ? 0 : Math.min(keyboardPad, 24)}>
           <ScrollView
             style={{ flex: 1 }}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            automaticallyAdjustKeyboardInsets
             contentContainerStyle={{
               flexGrow: 1,
-              paddingBottom: space[4] + keyboardPad,
-            }}>
+              paddingBottom: space[4] + (bottomPaneMode === 'none' ? keyboardPad : 0),
+            }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            nestedScrollEnabled
+            automaticallyAdjustKeyboardInsets>
             {/* Header metadata — title / date / tags; hairline only, same surface as pad */}
             <View style={[styles.metaZone, { borderBottomColor: colors.line }]}>
               <TextInput

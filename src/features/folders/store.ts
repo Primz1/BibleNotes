@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import * as Sentry from '@sentry/react-native';
 
 import { getAppDb } from '@/src/database';
 import * as foldersDb from '@/src/database/app/folders';
@@ -14,9 +15,16 @@ export const useFoldersStore = create<FoldersState>((set, get) => ({
   folders: [],
 
   loadFolders: async () => {
-    const db = await getAppDb();
-    const folders = await foldersDb.ensureDefaultFolders(db);
-    set({ folders });
+    try {
+      const db = await getAppDb();
+      const folders = await foldersDb.ensureDefaultFolders(db);
+      set({ folders });
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      Sentry.captureException(e);
+      // Keep whatever folders were last loaded rather than clearing the pills;
+      // the Notes screen still shows its own error state from loadNotes.
+    }
   },
 
   createFolder: async (name, parentId = null) => {

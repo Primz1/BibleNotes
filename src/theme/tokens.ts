@@ -22,7 +22,7 @@ export const dark = {
   line: '#2E2823',
   accent: '#D65A52',
   accentStrong: '#E5766E',
-  accentTint: '#2A1917',
+  accentTint: '#241512',
   highlight: '#C79A3A',
 } as const;
 

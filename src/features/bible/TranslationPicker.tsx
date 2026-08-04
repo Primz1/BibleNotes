@@ -69,6 +69,8 @@ function TranslationRow({
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
       style={[
         styles.row,
         {

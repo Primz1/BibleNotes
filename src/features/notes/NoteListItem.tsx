@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { MoreHorizontal, Star } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -24,7 +24,7 @@ function formatDate(ts: number): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-export function NoteListItem({ note }: Props) {
+export const NoteListItem = memo(function NoteListItem({ note }: Props) {
   const { colors } = useTheme();
   const router = useRouter();
   const { headerIcon } = useLayoutScale();
@@ -125,6 +125,7 @@ export function NoteListItem({ note }: Props) {
               onPress={() => setSheet('menu')}
               hitSlop={12}
               accessibilityLabel="Note actions"
+              accessibilityRole="button"
               style={styles.moreBtn}>
               <MoreHorizontal size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
             </Pressable>
@@ -204,7 +205,7 @@ export function NoteListItem({ note }: Props) {
       />
     </>
   );
-}
+});
 
 const styles = StyleSheet.create({
   row: {

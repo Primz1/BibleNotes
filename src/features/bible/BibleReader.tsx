@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  FlatList,
   Modal,
   Pressable,
   ScrollView,
@@ -8,9 +7,11 @@ import {
   Text,
   View,
 } from 'react-native';
+import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Sentry from '@sentry/react-native';
 
 import { InkSpinner } from '@/src/components/InkSpinner';
 import { ThemeToggle } from '@/src/components/ThemeToggle';
@@ -186,6 +187,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       }
     } catch (e) {
       if (__DEV__) console.error(e);
+      Sentry.captureException(e);
       setVerses([]);
       setWordsByVerse(new Map());
       setNotesByVerse(new Map());
@@ -247,6 +249,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       if (translation !== 'BSB') setTranslation('BSB');
     } catch (e) {
       if (__DEV__) console.error(e);
+      Sentry.captureException(e);
       setDownloadErrorMsg(
         userFacingError(e, 'Couldn’t download interlinear data. Check your connection and try again.')
       );
@@ -254,6 +257,61 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       setDownloadProgress(null);
     }
   }, [translation, setTranslation]);
+
+  const renderInterlinearRow = useCallback(
+    ({ item: iv }: ListRenderItemInfo<InterlinearVerse>) => {
+      const prose = verses.find((v) => v.verse === iv.verse)?.text ?? iv.text;
+      const notes = notesByVerse.get(iv.verse) ?? [];
+      return (
+        <View style={{ paddingVertical: 4 }}>
+          <Pressable onLongPress={() => {
+            const row = verses.find((v) => v.verse === iv.verse);
+            if (row) setSelectedVerse(row);
+          }}>
+            <InterlinearVerseBlock
+              verseNumber={iv.verse}
+              english={prose}
+              tokens={iv.tokens}
+            />
+          </Pressable>
+          <VerseNoteBacklinks
+            notes={notes}
+            compact={compact}
+            onOpenNote={openNote}
+          />
+        </View>
+      );
+    },
+    [verses, notesByVerse, compact, openNote]
+  );
+
+  const renderVerseRow = useCallback(
+    ({ item: row }: ListRenderItemInfo<VerseRow>) => (
+      <View style={{ paddingVertical: 6 }}>
+        <Pressable
+          onLongPress={() => setSelectedVerse(row)}
+          onPress={() => {
+            if (onInsertVerse && !hasLexicon) {
+              onInsertVerse(`${book?.name} ${row.chapter}:${row.verse}`);
+            }
+          }}>
+          <TaggedVerseText
+            verseNumber={row.verse}
+            text={row.text}
+            words={wordsByVerse.get(row.id)}
+            fontSize={compact ? 15 : 17}
+            lineHeight={compact ? 24 : 28}
+          />
+        </Pressable>
+        <VerseNoteBacklinks
+          notes={notesByVerse.get(row.verse) ?? []}
+          compact={compact}
+          onOpenNote={openNote}
+        />
+      </View>
+    ),
+    [wordsByVerse, notesByVerse, compact, openNote, onInsertVerse, hasLexicon, book]
+  );
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.bg }]}>
@@ -293,7 +351,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
               onPress={() => setTranslationOpen(true)}
               hitSlop={12}
               style={styles.headerAction}
-              accessibilityLabel="Choose translation">
+              accessibilityLabel="Choose translation"
+              accessibilityRole="button">
               <Text
                 style={{
                   color: colors.accent,
@@ -310,7 +369,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
               onPress={() => router.push('/(tabs)/search')}
               hitSlop={12}
               style={styles.headerAction}
-              accessibilityLabel="Search">
+              accessibilityLabel="Search"
+              accessibilityRole="button">
               <Search size={actionIcon} color={colors.inkMuted} strokeWidth={1.75} />
             </Pressable>
           </View>
@@ -341,7 +401,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
               onPress={() => setTranslationOpen(true)}
               hitSlop={12}
               style={styles.headerAction}
-              accessibilityLabel="Choose translation">
+              accessibilityLabel="Choose translation"
+              accessibilityRole="button">
               <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 14 }}>
                 {getTranslation(translation).shortName}
               </Text>
@@ -403,7 +464,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
           </Pressable>
         </View>
       ) : interlinear ? (
-        <FlatList
+        <FlashList
           data={interlinearVerses}
           keyExtractor={(iv) => iv.ref}
           contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
@@ -412,32 +473,10 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
               No interlinear text for this chapter.
             </Text>
           }
-          renderItem={({ item: iv }) => {
-            const prose = verses.find((v) => v.verse === iv.verse)?.text ?? iv.text;
-            const notes = notesByVerse.get(iv.verse) ?? [];
-            return (
-              <View style={{ paddingVertical: 4 }}>
-                <Pressable onLongPress={() => {
-                  const row = verses.find((v) => v.verse === iv.verse);
-                  if (row) setSelectedVerse(row);
-                }}>
-                  <InterlinearVerseBlock
-                    verseNumber={iv.verse}
-                    english={prose}
-                    tokens={iv.tokens}
-                  />
-                </Pressable>
-                <VerseNoteBacklinks
-                  notes={notes}
-                  compact={compact}
-                  onOpenNote={openNote}
-                />
-              </View>
-            );
-          }}
+          renderItem={renderInterlinearRow}
         />
       ) : (
-        <FlatList
+        <FlashList
           data={verses}
           keyExtractor={(v) => String(v.id)}
           contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
@@ -446,30 +485,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
               No verses found for this translation.
             </Text>
           }
-          renderItem={({ item: row }) => (
-            <View style={{ paddingVertical: 6 }}>
-              <Pressable
-                onLongPress={() => setSelectedVerse(row)}
-                onPress={() => {
-                  if (onInsertVerse && !hasLexicon) {
-                    onInsertVerse(`${book?.name} ${row.chapter}:${row.verse}`);
-                  }
-                }}>
-                <TaggedVerseText
-                  verseNumber={row.verse}
-                  text={row.text}
-                  words={wordsByVerse.get(row.id)}
-                  fontSize={compact ? 15 : 17}
-                  lineHeight={compact ? 24 : 28}
-                />
-              </Pressable>
-              <VerseNoteBacklinks
-                notes={notesByVerse.get(row.verse) ?? []}
-                compact={compact}
-                onOpenNote={openNote}
-              />
-            </View>
-          )}
+          renderItem={renderVerseRow}
         />
       )}
 

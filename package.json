@@ -7,6 +7,7 @@
     "@expo-google-fonts/ibm-plex-mono": "^0.4.1",
     "@expo-google-fonts/literata": "^0.4.3",
     "@sentry/react-native": "~7.11.0",
+    "@shopify/flash-list": "^2.3.2",
     "buffer": "^6.0.3",
     "expo": "~57.0.9",
     "expo-asset": "~57.0.7",
@@ -60,7 +61,8 @@
     "fetch:bible-sources": "node scripts/fetch-bible-sources.mjs",
     "fetch:bible-sources:eas": "node scripts/fetch-bible-sources.mjs --bible-only",
     "build:bible": "node scripts/build-bible-db.mjs",
-    "build:interlinear": "node scripts/build-interlinear.mjs"
+    "build:interlinear": "node scripts/build-interlinear.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs"
   },
   "private": true,
   "jest": {

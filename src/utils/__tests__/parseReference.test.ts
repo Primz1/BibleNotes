@@ -12,6 +12,7 @@ describe('parseReference', () => {
     { input: 'Rom 8:28', expected: { bookId: 45, chapter: 8, verseStart: 28 } },
     { input: 'Hebrews 11:1', expected: { bookId: 58, chapter: 11, verseStart: 1 } },
     { input: 'jn 3:16', expected: { bookId: 43, chapter: 3, verseStart: 16 } },
+    { input: 'jh 3:16', expected: { bookId: 43, chapter: 3, verseStart: 16 } },
     { input: 'John3:16', expected: { bookId: 43, chapter: 3, verseStart: 16 } },
     { input: '1cor13:4-7', expected: { bookId: 46, chapter: 13, verseStart: 4, verseEnd: 7 } },
     { input: 'rom 8 28', expected: { bookId: 45, chapter: 8, verseStart: 28 } },

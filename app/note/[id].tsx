@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -25,13 +24,9 @@ import { InkSpinner } from '@/src/components/InkSpinner';
 import { getAppDb } from '@/src/database';
 import { getBacklinks, syncLinksFromLabels } from '@/src/database/app/links';
 import { useFoldersStore } from '@/src/features/folders/store';
-import { BlockEditor } from '@/src/features/notes/BlockEditor';
+import { BlockEditor, type BlockEditorHandle } from '@/src/features/notes/BlockEditor';
 import { BlockToolbar, type BlockInsertType } from '@/src/features/notes/BlockToolbar';
 import { NoteBottomSplit } from '@/src/features/notes/NoteBottomSplit';
-import {
-  canInsertBlockType,
-  DEFAULT_SCRIPTURE_LABEL,
-} from '@/src/features/notes/blockInsertGuard';
 import { hydrateNoteUi, useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import { useNotesStore } from '@/src/features/notes/store';
 import { TemplatePicker } from '@/src/features/sermon/TemplatePicker';
@@ -43,24 +38,6 @@ import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space, type } from '@/src/theme/tokens';
 import { useLayoutScale } from '@/src/utils/scale';
 import { userFacingError } from '@/src/utils/userFacingError';
-
-function createBlock(kind: BlockInsertType): Block {
-  const id = createBlockId();
-  switch (kind) {
-    case 'heading':
-      return { id, type: 'heading', level: 2, text: '' };
-    case 'bullet':
-      return { id, type: 'bullet', text: '' };
-    case 'checklist':
-      return { id, type: 'checklist', text: '', checked: false };
-    case 'quote':
-      return { id, type: 'quote', text: '' };
-    case 'scripture':
-      return { id, type: 'scripture', refId: id, label: DEFAULT_SCRIPTURE_LABEL };
-    case 'noteLink':
-      return { id, type: 'noteLink', targetId: '', label: '' };
-  }
-}
 
 function collectLinkLabels(blocks: Block[]): string[] {
   const out: string[] = [];
@@ -115,8 +92,8 @@ export default function NoteEditorScreen() {
   const folders = useFoldersStore((s) => s.folders);
 
   const [title, setTitle] = useState('');
+  const [speaker, setSpeaker] = useState('');
   const [document, setDocument] = useState<EditorDocument | null>(null);
-  const [tagDraft, setTagDraft] = useState('');
   const [templateOpen, setTemplateOpen] = useState(false);
   const [sheet, setSheet] = useState<'menu' | 'move' | 'delete' | 'notice' | 'bottom' | null>(
     null
@@ -129,6 +106,7 @@ export default function NoteEditorScreen() {
   const [padEngaged, setPadEngaged] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedId = useRef<string | null>(null);
+  const editorRef = useRef<BlockEditorHandle>(null);
   const bottomPaneMode = useNoteUiStore((s) => s.bottomPaneMode);
   const setBottomPaneMode = useNoteUiStore((s) => s.setBottomPaneMode);
   const setCurrentNoteId = useNoteUiStore((s) => s.setCurrentNoteId);
@@ -141,11 +119,7 @@ export default function NoteEditorScreen() {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const onShow = Keyboard.addListener(showEvent, (e) => {
-      // Android resize already shrinks the window; still need scroll room so the
-      // last lines can move above the keyboard. iOS gets a lighter pad (KAV + insets).
-      setKeyboardPad(
-        Platform.OS === 'android' ? e.endCoordinates.height : Math.max(space[8], 48)
-      );
+      setKeyboardPad(e.endCoordinates.height);
     });
     const onHide = Keyboard.addListener(hideEvent, () => setKeyboardPad(0));
     return () => {
@@ -167,9 +141,9 @@ export default function NoteEditorScreen() {
           return;
         }
         setTitle(note.title);
+        setSpeaker(note.speaker ?? '');
         setDocument(note.content);
         setPadEngaged(false);
-        setTagDraft((note.tags ?? []).map((t) => t.name).join(', '));
         loadedId.current = note.id;
         setCurrentNoteId(note.id);
         const db = await getAppDb();
@@ -191,9 +165,15 @@ export default function NoteEditorScreen() {
   }, [id, openNote, clearActiveNote, setCurrentNoteId]);
 
   const persist = useCallback(
-    async (next: { title?: string; content?: EditorDocument; tagNames?: string[] }) => {
+    async (next: {
+      title?: string;
+      speaker?: string;
+      content?: EditorDocument;
+      tagNames?: string[];
+    }) => {
       await saveActiveNote({
         title: next.title,
+        speaker: next.speaker,
         content: next.content,
         tagNames: next.tagNames,
       });
@@ -207,7 +187,12 @@ export default function NoteEditorScreen() {
   );
 
   const scheduleSave = useCallback(
-    (next: { title?: string; content?: EditorDocument; tagNames?: string[] }) => {
+    (next: {
+      title?: string;
+      speaker?: string;
+      content?: EditorDocument;
+      tagNames?: string[];
+    }) => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => {
         void persist(next);
@@ -219,21 +204,25 @@ export default function NoteEditorScreen() {
   const onTitleChange = (value: string) => {
     setTitle(value);
     if (value.trim()) setPadEngaged(true);
-    scheduleSave({ title: value, content: document ?? undefined });
+    scheduleSave({ title: value, speaker, content: document ?? undefined });
+  };
+
+  const onSpeakerChange = (value: string) => {
+    setSpeaker(value);
+    if (value.trim()) setPadEngaged(true);
+    scheduleSave({ title, speaker: value, content: document ?? undefined });
   };
 
   const onDocChange = (doc: EditorDocument) => {
     setDocument(doc);
     if (noteHasBodyContent(doc)) setPadEngaged(true);
-    scheduleSave({ title, content: doc });
+    scheduleSave({ title, speaker, content: doc });
   };
 
   const engagePad = useCallback(() => setPadEngaged(true), []);
 
   const onInsert = (kind: BlockInsertType) => {
-    if (!document) return;
-    if (!canInsertBlockType(document.blocks, kind)) return;
-    onDocChange({ ...document, blocks: [...document.blocks, createBlock(kind)] });
+    editorRef.current?.applyFormat(kind);
   };
 
   const insertScriptureLabel = (label: string) => {
@@ -262,20 +251,12 @@ export default function NoteEditorScreen() {
 
   const restoreDocument = useCallback((doc: EditorDocument) => {
     setDocument(doc);
-    scheduleSave({ title, content: doc });
-  }, [scheduleSave, title]);
+    scheduleSave({ title, speaker, content: doc });
+  }, [scheduleSave, title, speaker]);
 
   const closeNote = () => {
     setCurrentNoteId(null);
     router.back();
-  };
-
-  const onTagsBlur = () => {
-    const tagNames = tagDraft
-      .split(/[,#]/)
-      .map((t) => t.trim())
-      .filter(Boolean);
-    scheduleSave({ title, content: document ?? undefined, tagNames });
   };
 
   const applyTemplate = (templateId: SermonTemplateId) => {
@@ -283,7 +264,7 @@ export default function NoteEditorScreen() {
     if (!tpl || !document) return;
     const built = tpl.build();
     setDocument(built);
-    scheduleSave({ title, content: built });
+    scheduleSave({ title, speaker, content: built });
   };
 
   const exportNote = async (format: 'pdf' | 'md') => {
@@ -474,13 +455,16 @@ export default function NoteEditorScreen() {
     !title.trim() &&
     !noteHasBodyContent(document);
 
+  // Lift the 6 insert buttons above the soft keyboard. When the keyboard is
+  // open we drop the bottom safe-area edge so this pad sits flush on the keys.
+  const keyboardOpen = keyboardPad > 0;
+  const toolbarKeyboardLift = keyboardOpen ? keyboardPad : 0;
+
   return (
     <SafeAreaView
       style={[styles.safe, { backgroundColor: colors.surface }]}
-      edges={['top', 'bottom']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      edges={keyboardOpen ? ['top'] : ['top', 'bottom']}>
+      <View style={styles.kav}>
         <View style={styles.topBar}>
           <Pressable
             onPress={closeNote}
@@ -515,27 +499,35 @@ export default function NoteEditorScreen() {
           </View>
         </View>
 
-        <NoteBottomSplit
-          noteId={activeNote.id}
-          document={document}
-          onDocumentChange={onDocChange}
-          onInsertVerse={insertScriptureLabel}
-          onAppendBlocks={appendBlocks}
-          onRestoreDocument={restoreDocument}
-          splitAreaHeight={splitAreaHeight}
-          onSplitAreaLayout={onSplitAreaLayout}
-          keyboardOffset={bottomPaneMode === 'none' ? 0 : Platform.OS === 'ios' ? 0 : Math.min(keyboardPad, 24)}>
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{
-              flexGrow: 1,
-              paddingBottom: space[4] + (bottomPaneMode === 'none' ? keyboardPad : 0),
-            }}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            nestedScrollEnabled
-            automaticallyAdjustKeyboardInsets>
-            {/* Header metadata — title / date / tags; hairline only, same surface as pad */}
+        <View style={styles.splitHost}>
+          <NoteBottomSplit
+            noteId={activeNote.id}
+            document={document}
+            onDocumentChange={onDocChange}
+            onInsertVerse={insertScriptureLabel}
+            onAppendBlocks={appendBlocks}
+            onRestoreDocument={restoreDocument}
+            splitAreaHeight={splitAreaHeight}
+            onSplitAreaLayout={onSplitAreaLayout}
+            keyboardOffset={
+              bottomPaneMode === 'none'
+                ? 0
+                : Platform.OS === 'ios'
+                  ? 0
+                  : Math.min(keyboardPad, 24)
+            }>
+            <ScrollView
+              style={styles.editorScroll}
+              contentContainerStyle={{
+                flexGrow: 1,
+                // Toolbar already sits above the keyboard; only a small pad for the last line.
+                paddingBottom: space[4],
+              }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              nestedScrollEnabled
+              automaticallyAdjustKeyboardInsets>
+            {/* Header metadata — title / speaker / date */}
             <View style={[styles.metaZone, { borderBottomColor: colors.line }]}>
               <TextInput
                 value={title}
@@ -548,21 +540,21 @@ export default function NoteEditorScreen() {
                   { color: colors.ink, fontFamily: fonts.uiSemiBold },
                 ]}
               />
+              <TextInput
+                value={speaker}
+                onChangeText={onSpeakerChange}
+                onFocus={engagePad}
+                placeholder="Speaker"
+                placeholderTextColor={colors.inkFaint}
+                style={[styles.speakerInput, { color: colors.inkMuted, fontFamily: fonts.ui }]}
+              />
               <Text style={[styles.meta, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
                 {meta}
               </Text>
-              <TextInput
-                value={tagDraft}
-                onChangeText={setTagDraft}
-                onFocus={engagePad}
-                onBlur={onTagsBlur}
-                placeholder="Tags: faith, hope"
-                placeholderTextColor={colors.inkFaint}
-                style={[styles.tagsInput, { color: colors.inkMuted, fontFamily: fonts.ui }]}
-              />
             </View>
 
             <BlockEditor
+              ref={editorRef}
               document={document}
               onChange={onDocChange}
               onEngage={engagePad}
@@ -601,10 +593,13 @@ export default function NoteEditorScreen() {
               </Text>
             ) : null}
           </ScrollView>
-        </NoteBottomSplit>
+          </NoteBottomSplit>
+        </View>
 
-        <BlockToolbar onInsert={onInsert} blocks={document.blocks} />
-      </KeyboardAvoidingView>
+        <View style={{ paddingBottom: toolbarKeyboardLift }}>
+          <BlockToolbar onInsert={onInsert} blocks={document.blocks} />
+        </View>
+      </View>
 
       <TemplatePicker
         visible={templateOpen}
@@ -651,6 +646,9 @@ export default function NoteEditorScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: space[3] },
+  kav: { flex: 1, minHeight: 0 },
+  splitHost: { flex: 1, minHeight: 0 },
+  editorScroll: { flex: 1 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   topBar: {
     flexDirection: 'row',
@@ -684,7 +682,7 @@ const styles = StyleSheet.create({
     ...type.label,
     marginTop: 4,
   },
-  tagsInput: {
+  speakerInput: {
     ...type.label,
     marginTop: 8,
     marginBottom: 0,

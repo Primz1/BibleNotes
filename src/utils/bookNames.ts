@@ -197,6 +197,7 @@ const EXTRA_ALIASES: Record<string, number> = {
   jhn: 43,
   jn: 43,
   joh: 43,
+  jh: 43,
   acts: 44,
   act: 44,
   ac: 44,
@@ -252,13 +253,16 @@ const EXTRA_ALIASES: Record<string, number> = {
   '2 peter': 61,
   '1john': 62,
   '1jn': 62,
+  '1jh': 62,
   '1 john': 62,
   '1 jn': 62,
   '2john': 63,
   '2jn': 63,
+  '2jh': 63,
   '2 john': 63,
   '3john': 64,
   '3jn': 64,
+  '3jh': 64,
   '3 john': 64,
   jude: 65,
   jud: 65,
@@ -298,10 +302,26 @@ export function resolveBookId(name: string): number | null {
   // Prefix match for rushed typing ("genesi", "corinth", "revel").
   if (key.length < 2) return null;
   const hits = new Set<number>();
+  const keyCv = stripVowels(key);
   for (const [alias, id] of lookup) {
     if (alias.startsWith(key) || key.startsWith(alias)) hits.add(id);
+    // Consonant skeleton on short aliases: "jh" → jhn / john, not jonah.
+    const aliasCv = stripVowels(alias);
+    if (
+      keyCv.length >= 2 &&
+      aliasCv.startsWith(keyCv) &&
+      (keyCv.length >= 3 || alias.replace(/\s/g, '').length <= 4)
+    ) {
+      hits.add(id);
+    }
   }
   if (hits.size === 1) return [...hits][0];
+
+  // Ambiguous John-family shorthand ("jh", "jo") → Gospel of John for full refs.
+  if (hits.has(43) && ![...hits].some((id) => id !== 43 && id < 40) && !/^[123]/.test(key)) {
+    const onlyJohnish = [...hits].every((id) => id === 43 || id === 62 || id === 63 || id === 64);
+    if (onlyJohnish) return 43;
+  }
 
   // Prefer the shortest alias that shares a long common prefix (typo-tolerant-ish).
   let best: { id: number; score: number } | null = null;
@@ -314,11 +334,61 @@ export function resolveBookId(name: string): number | null {
   return best?.id ?? null;
 }
 
+function stripVowels(s: string): string {
+  return s.replace(/[aeiou]/g, '');
+}
+
 function sharedPrefixLength(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
   let i = 0;
   while (i < n && a[i] === b[i]) i++;
   return i;
+}
+
+/**
+ * Fuzzy book picker for search — returns every book that matches a short
+ * prefix / abbreviation / consonant skeleton ("jh" → John, 1–3 John).
+ */
+export function suggestBooks(query: string, limit = 12): BookMeta[] {
+  const key = normalizeKey(query).replace(/\.+$/, '');
+  if (key.length < 1) return [];
+
+  const keyCv = stripVowels(key);
+  const scored = new Map<number, number>();
+
+  const bump = (id: number, score: number) => {
+    scored.set(id, Math.max(scored.get(id) ?? 0, score));
+  };
+
+  for (const [alias, id] of lookup) {
+    if (alias === key) bump(id, 100);
+    else if (alias.startsWith(key)) bump(id, 90 - Math.min(20, alias.length - key.length));
+    else if (key.length >= 2 && keyCv.length >= 2) {
+      const aliasCv = stripVowels(alias);
+      // Short consonant skeletons ("jh") only against short aliases (jhn/john),
+      // so "jonah" does not crowd out the Johns.
+      if (
+        aliasCv.startsWith(keyCv) &&
+        (keyCv.length >= 3 || alias.replace(/\s/g, '').length <= 4)
+      ) {
+        bump(id, 75);
+      }
+    }
+  }
+
+  // "john" should also surface 1/2/3 John even when typed without a number.
+  for (const book of BOOKS) {
+    const base = normalizeKey(book.name).replace(/^[123]\s+/, '');
+    if (key.length >= 2 && (base.startsWith(key) || stripVowels(base).startsWith(keyCv))) {
+      bump(book.id, book.name.startsWith('1') || book.name.startsWith('2') || book.name.startsWith('3') ? 70 : 85);
+    }
+  }
+
+  return [...scored.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(0, limit)
+    .map(([id]) => getBookById(id)!)
+    .filter(Boolean);
 }
 
 export function formatReference(

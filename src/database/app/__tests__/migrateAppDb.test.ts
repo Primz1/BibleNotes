@@ -60,21 +60,22 @@ maybeDescribe('migrateAppDb', () => {
     backfillNoteReferences.mockClear();
   });
 
-  it('migrates v2 -> v3 preserving existing data and backfilling references', async () => {
+  it('migrates v2 -> v4 preserving existing data and backfilling references', async () => {
     const db = createTestAppDb();
     await seedAtVersion2(db);
 
     await migrateAppDb(db);
 
-    expect(await schemaVersion(db)).toBe('3');
+    expect(await schemaVersion(db)).toBe('4');
 
     const folder = await db.getFirstAsync(`SELECT id FROM folders WHERE id = 'f1'`);
     expect(folder).not.toBeNull();
 
-    const note = await db.getFirstAsync<{ title: string }>(
-      `SELECT title FROM notes WHERE id = 'n1'`
+    const note = await db.getFirstAsync<{ title: string; speaker: string }>(
+      `SELECT title, speaker FROM notes WHERE id = 'n1'`
     );
     expect(note?.title).toBe('Sunday notes');
+    expect(note?.speaker).toBe('');
 
     const tagLink = await db.getFirstAsync(
       `SELECT 1 as hit FROM note_tags WHERE note_id = 'n1' AND tag_id = 't1'`
@@ -99,12 +100,12 @@ maybeDescribe('migrateAppDb', () => {
     const db = createTestAppDb();
     await seedAtVersion2(db);
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('3');
+    expect(await schemaVersion(db)).toBe('4');
 
     // Second open should skip every step (nothing to backfill, no re-run).
     backfillNoteReferences.mockClear();
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('3');
+    expect(await schemaVersion(db)).toBe('4');
     expect(backfillNoteReferences).not.toHaveBeenCalled();
   });
 
@@ -129,9 +130,9 @@ maybeDescribe('migrateAppDb', () => {
     );
     expect(refsAfterFailure).toHaveLength(0);
 
-    // Retry with the fault removed — should now succeed cleanly.
+    // Retry with the fault removed — should now succeed cleanly through v4.
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('3');
+    expect(await schemaVersion(db)).toBe('4');
     const indexNamesAfterRetry = await notesIndexNames(db);
     expect(indexNamesAfterRetry).toEqual(
       expect.arrayContaining(['idx_notes_folder', 'idx_notes_updated', 'idx_notes_favorite'])

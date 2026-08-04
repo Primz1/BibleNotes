@@ -21,6 +21,7 @@ type NoteRow = {
   folder_id: string | null;
   template: string | null;
   favorite: number;
+  speaker: string | null;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -36,6 +37,7 @@ function mapNote(row: NoteRow, tags: Tag[] = []): Note {
     folderId: row.folder_id,
     template: (row.template as NoteTemplate) ?? null,
     favorite: row.favorite === 1,
+    speaker: row.speaker ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
@@ -115,6 +117,7 @@ export async function listNotes(
     folderName: row.folder_name ?? null,
     template: (row.template as NoteTemplate) ?? null,
     favorite: row.favorite === 1,
+    speaker: row.speaker ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     tags: tagMap.get(row.id) ?? [],
@@ -136,6 +139,7 @@ export async function createNote(
   db: SQLiteDatabase,
   input: {
     title?: string;
+    speaker?: string;
     folderId?: string | null;
     template?: NoteTemplate;
     content?: EditorDocument;
@@ -148,8 +152,8 @@ export async function createNote(
 
   await db.runAsync(
     `INSERT INTO notes (
-      id, title, content, plain_text, folder_id, template, favorite, created_at, updated_at, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+      id, title, content, plain_text, folder_id, template, favorite, speaker, created_at, updated_at, deleted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL)`,
     [
       id,
       input.title ?? '',
@@ -157,14 +161,13 @@ export async function createNote(
       plainText,
       input.folderId ?? null,
       input.template ?? null,
+      input.speaker ?? '',
       timestamp,
       timestamp,
     ]
   );
 
-  // Keep scripture index in sync when templates ship with verse blocks.
   await syncReferencesFromDocument(db, id, content);
-
   return (await getNote(db, id))!;
 }
 
@@ -173,6 +176,7 @@ export async function updateNote(
   id: string,
   patch: {
     title?: string;
+    speaker?: string;
     content?: EditorDocument;
     folderId?: string | null;
     template?: NoteTemplate;
@@ -183,6 +187,7 @@ export async function updateNote(
   if (!existing) return null;
 
   const title = patch.title ?? existing.title;
+  const speaker = patch.speaker !== undefined ? patch.speaker : existing.speaker;
   const content = patch.content ?? existing.content;
   const folderId = patch.folderId !== undefined ? patch.folderId : existing.folderId;
   const template = patch.template !== undefined ? patch.template : existing.template;
@@ -191,10 +196,11 @@ export async function updateNote(
 
   await db.runAsync(
     `UPDATE notes
-     SET title = ?, content = ?, folder_id = ?, template = ?, favorite = ?, updated_at = ?
+     SET title = ?, speaker = ?, content = ?, folder_id = ?, template = ?, favorite = ?, updated_at = ?
      WHERE id = ?`,
     [
       title,
+      speaker,
       serializeDocument(content),
       folderId,
       template,
@@ -222,7 +228,7 @@ export async function softDeleteNote(db: SQLiteDatabase, id: string): Promise<vo
   ]);
 }
 
-/** Copy a note (new id). Tags are copied; favorite resets; attachments are not. */
+/** Copy a note (new id). Tags + speaker are copied; favorite resets; attachments are not. */
 export async function duplicateNote(db: SQLiteDatabase, id: string): Promise<Note | null> {
   const existing = await getNote(db, id);
   if (!existing) return null;
@@ -230,6 +236,7 @@ export async function duplicateNote(db: SQLiteDatabase, id: string): Promise<Not
   const baseTitle = existing.title.trim() || 'Untitled';
   const copy = await createNote(db, {
     title: `${baseTitle} (copy)`,
+    speaker: existing.speaker,
     folderId: existing.folderId,
     template: existing.template,
     content: existing.content,

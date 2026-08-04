@@ -24,6 +24,8 @@ export type Note = {
   folderId: string | null;
   template: NoteTemplate;
   favorite: boolean;
+  /** Who delivered the sermon / led the study — shown in the note header. */
+  speaker: string;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -38,6 +40,7 @@ export type NoteListItem = {
   folderName: string | null;
   template: NoteTemplate;
   favorite: boolean;
+  speaker: string;
   createdAt: number;
   updatedAt: number;
   tags: Tag[];

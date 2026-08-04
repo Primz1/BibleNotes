@@ -21,7 +21,7 @@ import { StudyPanel } from '@/src/features/study/StudyPanel';
 import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
-import { formatReference } from '@/src/utils/bookNames';
+import { formatReference, suggestBooks } from '@/src/utils/bookNames';
 import { parseReference } from '@/src/utils/parseReference';
 import { scaled } from '@/src/utils/scale';
 
@@ -30,6 +30,7 @@ type SearchMode = 'notes' | 'bible' | 'study';
 type Row =
   | { kind: 'header'; id: string; label: string }
   | { kind: 'ref'; id: string; label: string; bookId: number; chapter: number; verseStart: number }
+  | { kind: 'book'; id: string; bookId: number; name: string; abbreviation: string }
   | ({ kind: 'note' } & NoteSearchHit)
   | ({ kind: 'verse'; listId: string } & VerseRow)
   | ({ kind: 'tag' } & TagSearchHit);
@@ -68,6 +69,15 @@ export default function SearchScreen() {
   }, [openSearchStudy]);
 
   const parsedRef = useMemo(() => parseReference(query), [query]);
+
+  /** Book picks for short prefixes / abbreviations ("jh" → John, 1–3 John). */
+  const bookHits = useMemo(() => {
+    if (mode !== 'bible') return [];
+    if (parsedRef) return [];
+    const q = query.trim();
+    if (!q || /\d/.test(q)) return [];
+    return suggestBooks(q);
+  }, [mode, query, parsedRef]);
 
   useEffect(() => {
     if (mode === 'study') return;
@@ -109,8 +119,11 @@ export default function SearchScreen() {
         return;
       }
 
-      // Bible mode
-      const verseHits = parsedRef ? [] : await searchVerses(bible, query, translation, 40);
+      // Bible mode — skip verse FTS when the query is clearly a book abbreviation.
+      const verseHits =
+        parsedRef || bookHits.length > 0
+          ? []
+          : await searchVerses(bible, query, translation, 40);
       if (!cancelled) {
         setNotes([]);
         setTags([]);
@@ -121,7 +134,7 @@ export default function SearchScreen() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, translation, parsedRef, mode]);
+  }, [query, translation, parsedRef, mode, bookHits.length]);
 
   const empty =
     mode !== 'study' &&
@@ -129,6 +142,7 @@ export default function SearchScreen() {
     notes.length === 0 &&
     tags.length === 0 &&
     verses.length === 0 &&
+    bookHits.length === 0 &&
     !parsedRef;
 
   const data: Row[] = useMemo(() => {
@@ -154,11 +168,23 @@ export default function SearchScreen() {
             },
           ]
         : []),
+      ...(bookHits.length
+        ? [
+            { kind: 'header' as const, id: 'h-books', label: 'BOOKS' },
+            ...bookHits.map((b) => ({
+              kind: 'book' as const,
+              id: `book-${b.id}`,
+              bookId: b.id,
+              name: b.name,
+              abbreviation: b.abbreviation,
+            })),
+          ]
+        : []),
       ...refVerses.map((v) => ({ kind: 'verse' as const, listId: `ref-${v.id}`, ...v })),
       ...(verses.length ? [{ kind: 'header' as const, id: 'h-verses', label: 'SCRIPTURE' }] : []),
       ...verses.map((v) => ({ kind: 'verse' as const, listId: `v-${v.id}`, ...v })),
     ];
-  }, [mode, notes, tags, verses, refVerses, parsedRef]);
+  }, [mode, notes, tags, verses, refVerses, parsedRef, bookHits]);
 
   const goToPassage = useCallback(
     (bookId: number, chapter: number) => {
@@ -187,6 +213,18 @@ export default function SearchScreen() {
             ]}>
             <Text style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
               Go to {item.label}
+            </Text>
+          </Pressable>
+        );
+      }
+      if (item.kind === 'book') {
+        return (
+          <Pressable
+            onPress={() => goToPassage(item.bookId, 1)}
+            style={[styles.row, { borderBottomColor: colors.line }]}>
+            <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>{item.name}</Text>
+            <Text style={{ marginTop: 2, color: colors.inkFaint, fontFamily: fonts.ui }}>
+              {item.abbreviation}
             </Text>
           </Pressable>
         );
@@ -307,7 +345,7 @@ export default function SearchScreen() {
               placeholder={
                 mode === 'notes'
                   ? 'Note title, tag, or phrase…'
-                  : 'John 3:16, a word in Scripture…'
+                  : 'jh, John 3:16, or a word…'
               }
               placeholderTextColor={colors.inkFaint}
               autoFocus
@@ -333,7 +371,7 @@ export default function SearchScreen() {
                 }}>
                 {mode === 'notes'
                   ? 'Search your notes and tags.'
-                  : 'Type a reference (jn 3:16) or a word from Scripture.'}
+                  : 'Type a book (jh), a reference (jn 3:16), or a word from Scripture.'}
               </Text>
               {mode === 'bible' ? (
                 <Pressable

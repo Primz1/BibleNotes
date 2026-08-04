@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -23,6 +23,7 @@ import {
   DEFAULT_SCRIPTURE_LABEL,
   isAutoCleanableUnusedBlock,
 } from './blockInsertGuard';
+import { convertBlockToType } from './blockFormat';
 
 type Props = {
   document: EditorDocument;
@@ -30,6 +31,11 @@ type Props = {
   showToolbar?: boolean;
   /** Fired when the user focuses or types in the writing surface. */
   onEngage?: () => void;
+};
+
+export type BlockEditorHandle = {
+  /** Convert the focused line, or append a new block if nothing is focused. */
+  applyFormat: (kind: BlockInsertType) => void;
 };
 
 type Selection = { start: number; end: number };
@@ -199,7 +205,10 @@ function createBlock(kind: BlockInsertType): Block {
   }
 }
 
-export function BlockEditor({ document, onChange, showToolbar = true, onEngage }: Props) {
+export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEditor(
+  { document, onChange, showToolbar = true, onEngage },
+  ref
+) {
   const { colors } = useTheme();
   const [suggestion, setSuggestion] = useState<{
     blockId: string;
@@ -209,7 +218,19 @@ export function BlockEditor({ document, onChange, showToolbar = true, onEngage }
   const inputRefs = useRef(new Map<string, TextInput | null>());
   const selectionRef = useRef(new Map<string, Selection>());
   const pendingFocusRef = useRef<{ id: string; caret: number } | null>(null);
+  /** Last focused text block — kept across toolbar taps (which blur the input). */
+  const focusedBlockIdRef = useRef<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  const referenceCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // detectReferenceInText re-scans the whole block's text; running it on every
+  // keystroke of a long paragraph is real per-keystroke cost. It only drives
+  // a "insert as verse?" suggestion chip, not blocking, so debounce it.
+  useEffect(() => {
+    return () => {
+      if (referenceCheckTimer.current) clearTimeout(referenceCheckTimer.current);
+    };
+  }, []);
 
   const documentRef = useRef(document);
   documentRef.current = document;
@@ -280,67 +301,111 @@ export function BlockEditor({ document, onChange, showToolbar = true, onEngage }
     });
   }, [document.blocks, focusTick]);
 
-  const onInsert = (kind: BlockInsertType) => {
-    if (!canInsertBlockType(document.blocks, kind)) return;
-    setBlocks([...document.blocks, createBlock(kind)]);
-  };
+  const onInsert = useCallback(
+    (kind: BlockInsertType) => {
+      const focusId = focusedBlockIdRef.current;
+      const focused = focusId ? findBlock(documentRef.current.blocks, focusId) : null;
 
-  const pruneIfUnused = (blockId: string) => {
-    const blocks = documentRef.current.blocks;
-    const block = findBlock(blocks, blockId);
-    if (!block || !isAutoCleanableUnusedBlock(block)) return;
-    // Never wipe the sole empty paragraph baseline
-    if (
-      blocks.length === 1 &&
-      blocks[0].type === 'paragraph' &&
-      blocks[0].id === blockId
-    ) {
-      return;
-    }
-    setBlocks(ensureBaseline(removeBlock(blocks, blockId)));
-  };
-
-  const handleBackspaceAtStart = (blockId: string) => {
-    const sel = selectionRef.current.get(blockId);
-    if (sel && (sel.start !== 0 || sel.end !== 0)) return;
-
-    const result = backspaceAtBlockStart(documentRef.current.blocks, blockId);
-    if (!result) return;
-
-    if (result.focusId) {
-      pendingFocusRef.current = { id: result.focusId, caret: result.caret };
-    }
-    setBlocks(result.blocks);
-    setFocusTick((t) => t + 1);
-  };
-
-  const bindInput = (blockId: string) => ({
-    ref: (node: TextInput | null) => {
-      if (node) inputRefs.current.set(blockId, node);
-      else inputRefs.current.delete(blockId);
-    },
-    onFocus: () => onEngageRef.current?.(),
-    onSelectionChange: (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
-      selectionRef.current.set(blockId, e.nativeEvent.selection);
-    },
-    onKeyPress: (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-      if (e.nativeEvent.key !== 'Backspace') return;
-      const block = findBlock(documentRef.current.blocks, blockId);
-      // Unused toolbar inserts (empty H/list/quote/link, default ✝) — remove on any backspace
-      if (block && isAutoCleanableUnusedBlock(block)) {
-        handleBackspaceAtStart(blockId);
+      if (focused && isTextCapable(focused)) {
+        if (focused.type === kind) {
+          // Already this type — keep focus; tapping again is a no-op.
+          const sel = selectionRef.current.get(focusId!);
+          const caret = sel?.start ?? getBlockText(focused).length;
+          pendingFocusRef.current = { id: focusId!, caret };
+          setFocusTick((t) => t + 1);
+          return;
+        }
+        const sel = selectionRef.current.get(focusId!);
+        const caret = sel?.start ?? getBlockText(focused).length;
+        setBlocks(
+          updateBlock(documentRef.current.blocks, focusId!, (b) => convertBlockToType(b, kind))
+        );
+        pendingFocusRef.current = { id: focusId!, caret };
+        setFocusTick((t) => t + 1);
         return;
       }
-      const sel = selectionRef.current.get(blockId);
-      // Empty field often has no selection update yet — treat as start
-      if (sel && (sel.start !== 0 || sel.end !== 0)) return;
-      handleBackspaceAtStart(blockId);
-    },
-    onBlur: () => pruneIfUnused(blockId),
-  });
 
-  const convertToScripture = (blockId: string, label: string) => {
-    const next = document.blocks.flatMap((b) => {
+      if (!canInsertBlockType(documentRef.current.blocks, kind)) return;
+      const created = createBlock(kind);
+      setBlocks([...documentRef.current.blocks, created]);
+      pendingFocusRef.current = { id: created.id, caret: 0 };
+      focusedBlockIdRef.current = created.id;
+      setFocusTick((t) => t + 1);
+    },
+    [setBlocks]
+  );
+
+  useImperativeHandle(ref, () => ({ applyFormat: onInsert }), [onInsert]);
+
+  const pruneIfUnused = useCallback(
+    (blockId: string) => {
+      const blocks = documentRef.current.blocks;
+      const block = findBlock(blocks, blockId);
+      if (!block || !isAutoCleanableUnusedBlock(block)) return;
+      // Never wipe the sole empty paragraph baseline
+      if (
+        blocks.length === 1 &&
+        blocks[0].type === 'paragraph' &&
+        blocks[0].id === blockId
+      ) {
+        return;
+      }
+      setBlocks(ensureBaseline(removeBlock(blocks, blockId)));
+    },
+    [setBlocks]
+  );
+
+  const handleBackspaceAtStart = useCallback(
+    (blockId: string) => {
+      const sel = selectionRef.current.get(blockId);
+      if (sel && (sel.start !== 0 || sel.end !== 0)) return;
+
+      const result = backspaceAtBlockStart(documentRef.current.blocks, blockId);
+      if (!result) return;
+
+      if (result.focusId) {
+        pendingFocusRef.current = { id: result.focusId, caret: result.caret };
+      }
+      setBlocks(result.blocks);
+      setFocusTick((t) => t + 1);
+    },
+    [setBlocks]
+  );
+
+  const bindInput = useCallback(
+    (blockId: string) => ({
+      ref: (node: TextInput | null) => {
+        if (node) inputRefs.current.set(blockId, node);
+        else inputRefs.current.delete(blockId);
+      },
+      onFocus: () => {
+        focusedBlockIdRef.current = blockId;
+        onEngageRef.current?.();
+      },
+      onSelectionChange: (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+        selectionRef.current.set(blockId, e.nativeEvent.selection);
+      },
+      onKeyPress: (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+        if (e.nativeEvent.key !== 'Backspace') return;
+        const block = findBlock(documentRef.current.blocks, blockId);
+        // Unused toolbar inserts (empty H/list/quote/link, default ✝) — remove on any backspace
+        if (block && isAutoCleanableUnusedBlock(block)) {
+          handleBackspaceAtStart(blockId);
+          return;
+        }
+        const sel = selectionRef.current.get(blockId);
+        // Empty field often has no selection update yet — treat as start
+        if (sel && (sel.start !== 0 || sel.end !== 0)) return;
+        handleBackspaceAtStart(blockId);
+      },
+      onBlur: () => pruneIfUnused(blockId),
+    }),
+    [handleBackspaceAtStart, pruneIfUnused]
+  );
+
+  const convertToScripture = useCallback(
+    (blockId: string, label: string) => {
+    const next = documentRef.current.blocks.flatMap((b) => {
       if (b.id !== blockId) return [b];
       const scripture: Block = {
         id: createBlockId(),
@@ -359,7 +424,9 @@ export function BlockEditor({ document, onChange, showToolbar = true, onEngage }
     });
     setBlocks(next);
     setSuggestion(null);
-  };
+    },
+    [setBlocks]
+  );
 
   const renderBlock = (block: Block, depth = 0) => {
     const padLeft = depth * 9;
@@ -565,9 +632,14 @@ export function BlockEditor({ document, onChange, showToolbar = true, onEngage }
                 return b;
               })
             );
-            const hit = detectReferenceInText(text);
-            if (hit) setSuggestion({ blockId: block.id, label: hit.label });
-            else if (suggestion?.blockId === block.id) setSuggestion(null);
+            if (referenceCheckTimer.current) clearTimeout(referenceCheckTimer.current);
+            referenceCheckTimer.current = setTimeout(() => {
+              const hit = detectReferenceInText(text);
+              setSuggestion((prev) => {
+                if (hit) return { blockId: block.id, label: hit.label };
+                return prev?.blockId === block.id ? null : prev;
+              });
+            }, 180);
 
             const wiki = text.match(/\[\[([^\]]+)\]\]/);
             if (wiki && (block.type === 'paragraph' || block.type === 'heading')) {
@@ -629,7 +701,7 @@ export function BlockEditor({ document, onChange, showToolbar = true, onEngage }
       {showToolbar ? <BlockToolbar onInsert={onInsert} blocks={document.blocks} /> : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: {

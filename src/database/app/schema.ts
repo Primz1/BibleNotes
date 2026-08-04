@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS notes (
   folder_id   TEXT REFERENCES folders(id) ON DELETE SET NULL,
   template    TEXT,
   favorite    INTEGER NOT NULL DEFAULT 0,
+  speaker     TEXT NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL,
   deleted_at  INTEGER
@@ -153,6 +154,18 @@ const STEPS: MigrationStep[] = [
     run: async (txn) => {
       await txn.execAsync(INDEXES_SQL);
       await backfillNoteReferences(txn);
+    },
+  },
+  {
+    version: 4,
+    run: async (txn) => {
+      // Idempotent — older installs lack the column; fresh schemas already have it.
+      const cols = await txn.getAllAsync<{ name: string }>(`PRAGMA table_info(notes)`);
+      if (!cols.some((c) => c.name === 'speaker')) {
+        await txn.execAsync(
+          `ALTER TABLE notes ADD COLUMN speaker TEXT NOT NULL DEFAULT ''`
+        );
+      }
     },
   },
 ];

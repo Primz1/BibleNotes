@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -11,12 +11,13 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { BookOpen, Mic, NotebookPen, Search } from 'lucide-react-native';
 
 import { BibleReader } from '@/src/features/bible/BibleReader';
 import {
-  EDITOR_RATIO_DEFAULT,
   EDITOR_RATIO_MAX,
   EDITOR_RATIO_MIN,
   PANE_MIN_HEIGHT,
@@ -29,7 +30,8 @@ import type { EditorDocument } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { radius, space } from '@/src/theme/tokens';
 
-const DIVIDER_H = 20;
+/** Handle strip height — matches the mockup grabber rail. */
+const DIVIDER_H = 24;
 
 type Props = {
   noteId: string;
@@ -38,7 +40,6 @@ type Props = {
   onInsertVerse: (label: string) => void;
   onAppendBlocks?: (blocks: EditorDocument['blocks']) => void;
   onRestoreDocument?: (doc: EditorDocument) => void;
-  /** Kept for callers; measurement is owned here now. */
   splitAreaHeight?: number;
   onSplitAreaLayout?: (e: LayoutChangeEvent) => void;
   keyboardOffset?: number;
@@ -57,9 +58,12 @@ const MODES: {
 ];
 
 /**
- * Note editor + bottom pane sharing one measured column.
- * A single Reanimated `ratio` drives both pane heights so they move together
- * (no absolute overlay). Content inside each pane scrolls within its clip.
+ * Split form from the design: note on top, tool pane below, drag handle between.
+ * Dragging the handle only moves a floating divider live; the two panes hold
+ * their size and settle into the new split together with one spring on
+ * release — the same drag-then-resize trick real split-screen window
+ * managers use, so it stays smooth regardless of how heavy either pane's
+ * content is.
  */
 export function NoteBottomSplit({
   noteId,
@@ -80,14 +84,30 @@ export function NoteBottomSplit({
 
   const paneOpen = mode !== 'none';
 
-  /** Source of truth while dragging — never write React state mid-gesture. */
+  // `ratio` is the committed split — it's what actually sizes the two panes,
+  // and only ever changes via a spring (a settled handful of frames), never
+  // per drag-frame. Resizing two panes with heavy scrollable content (a
+  // FlashList, a big BlockEditor) every touch-move frame is what made the
+  // old drag feel laggy and let the panes visibly fall out of sync with each
+  // other. Instead, the drag only moves a lightweight floating divider
+  // (`liveRatio`) — real content stays put and only relayouts once, in a
+  // single spring, when the gesture ends. This is the same trick real
+  // split-screen window managers use: drag a boundary, resize on release.
   const ratio = useSharedValue(editorRatio);
+  const liveRatio = useSharedValue(editorRatio);
+  const isDragging = useSharedValue(false);
   const containerH = useSharedValue(0);
   const dragStartRatio = useSharedValue(editorRatio);
+  const [measuredH, setMeasuredH] = useState(0);
 
   useEffect(() => {
-    ratio.value = editorRatio;
-  }, [editorRatio, ratio]);
+    ratio.value = withSpring(editorRatio, {
+      damping: 22,
+      stiffness: 210,
+      mass: 0.8,
+    });
+    liveRatio.value = editorRatio;
+  }, [editorRatio, ratio, liveRatio]);
 
   const persistRatio = useCallback(
     (next: number) => {
@@ -98,99 +118,128 @@ export function NoteBottomSplit({
 
   const onRegionLayout = useCallback(
     (e: LayoutChangeEvent) => {
-      const h = e.nativeEvent.layout.height;
+      const h = Math.round(e.nativeEvent.layout.height);
+      if (h <= 0) return;
       containerH.value = h;
+      setMeasuredH((prev) => (Math.abs(prev - h) > 1 ? h : prev));
       onSplitAreaLayout?.(e);
     },
     [containerH, onSplitAreaLayout]
   );
 
-  const pan = Gesture.Pan()
-    .activeOffsetY([-2, 2])
-    .onBegin(() => {
-      'worklet';
-      dragStartRatio.value = ratio.value;
-    })
-    .onUpdate((e) => {
-      'worklet';
-      const h = containerH.value;
-      if (h < PANE_MIN_HEIGHT * 2 + DIVIDER_H) return;
-      const usable = h - DIVIDER_H;
-      // Clamp so neither pane collapses below ~120pt.
-      const minR = Math.max(EDITOR_RATIO_MIN, PANE_MIN_HEIGHT / usable);
-      const maxR = Math.min(EDITOR_RATIO_MAX, 1 - PANE_MIN_HEIGHT / usable);
-      const next = dragStartRatio.value + e.translationY / usable;
-      ratio.value = Math.min(maxR, Math.max(minR, next));
-    })
-    .onEnd(() => {
-      'worklet';
-      runOnJS(persistRatio)(ratio.value);
-    });
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetY([-2, 2])
+        .hitSlop({ top: 12, bottom: 12, left: 20, right: 20 })
+        .onBegin(() => {
+          'worklet';
+          dragStartRatio.value = ratio.value;
+          liveRatio.value = ratio.value;
+          isDragging.value = true;
+        })
+        .onUpdate((e) => {
+          'worklet';
+          const h = containerH.value;
+          if (h < PANE_MIN_HEIGHT * 2 + DIVIDER_H) return;
+          const usable = h - DIVIDER_H;
+          const minR = Math.max(EDITOR_RATIO_MIN, PANE_MIN_HEIGHT / usable);
+          const maxR = Math.min(EDITOR_RATIO_MAX, 1 - PANE_MIN_HEIGHT / usable);
+          const next = dragStartRatio.value + e.translationY / usable;
+          liveRatio.value = Math.min(maxR, Math.max(minR, next));
+        })
+        .onEnd(() => {
+          'worklet';
+          // Soft snap to dead-center, then settle both panes together.
+          // Spring config must be inlined — worklets can't close over module consts.
+          const settled =
+            Math.abs(liveRatio.value - 0.5) < 0.035 ? 0.5 : liveRatio.value;
+          ratio.value = withSpring(settled, {
+            damping: 22,
+            stiffness: 210,
+            mass: 0.8,
+          });
+          isDragging.value = false;
+          runOnJS(persistRatio)(settled);
+        }),
+    [containerH, dragStartRatio, isDragging, liveRatio, persistRatio, ratio]
+  );
 
-  // Explicit pixel heights from one ratio — both panes always sum to (H - D).
   const topStyle = useAnimatedStyle(() => {
-    const h = containerH.value;
-    if (h <= 0) {
-      return { flex: 1, minHeight: 0, overflow: 'hidden' as const };
-    }
-    const usable = Math.max(0, h - DIVIDER_H);
-    return {
-      height: usable * ratio.value,
-      maxHeight: usable * ratio.value,
-      minHeight: 0,
-      flexGrow: 0,
-      flexShrink: 0,
-      overflow: 'hidden' as const,
-    };
+    const usable = Math.max(0, containerH.value - DIVIDER_H);
+    return { height: usable * ratio.value };
   });
 
   const bottomStyle = useAnimatedStyle(() => {
-    const h = containerH.value;
-    if (h <= 0) {
-      return { flex: 1, minHeight: 0, overflow: 'hidden' as const };
-    }
-    const usable = Math.max(0, h - DIVIDER_H);
+    const usable = Math.max(0, containerH.value - DIVIDER_H);
+    return { height: usable * (1 - ratio.value) };
+  });
+
+  const dividerRestStyle = useAnimatedStyle(() => ({
+    opacity: withTiming(isDragging.value ? 0.35 : 1, { duration: 120 }),
+  }));
+
+  const ghostDividerStyle = useAnimatedStyle(() => {
+    const usable = Math.max(0, containerH.value - DIVIDER_H);
     return {
-      height: usable * (1 - ratio.value),
-      maxHeight: usable * (1 - ratio.value),
-      minHeight: 0,
-      flexGrow: 0,
-      flexShrink: 0,
-      overflow: 'hidden' as const,
+      opacity: withTiming(isDragging.value ? 1 : 0, { duration: 100 }),
+      transform: [{ translateY: usable * liveRatio.value }],
     };
   });
+
+  const grabberStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: withTiming(isDragging.value ? 1.3 : 1, { duration: 140 }) }],
+    backgroundColor: isDragging.value ? colors.accent : colors.inkFaint,
+  }));
+
+  const dimStyle = useAnimatedStyle(() => ({
+    opacity: withTiming(isDragging.value ? 0.14 : 0, { duration: 120 }),
+  }));
+
+  const ready = measuredH >= PANE_MIN_HEIGHT * 2 + DIVIDER_H;
 
   return (
     <View style={[styles.root, keyboardOffset > 0 ? { paddingBottom: keyboardOffset } : null]}>
       <View style={styles.splitRegion} onLayout={onRegionLayout} collapsable={false}>
-        {paneOpen ? (
-          <>
-            <Animated.View style={topStyle} collapsable={false}>
-              {/* Bound the editor so it scrolls inside the shrunk viewport */}
-              <View style={styles.paneFill} collapsable={false}>
-                {children}
-              </View>
+        {paneOpen && ready ? (
+          <View style={{ height: measuredH, overflow: 'hidden' }} collapsable={false}>
+            {/* Top: note — scrolls inside its allocated height. Stays fixed-size
+                during a drag; only relayouts once, on release. */}
+            <Animated.View style={[styles.pane, topStyle]} collapsable={false}>
+              <View style={styles.paneBody}>{children}</View>
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.dim, { backgroundColor: colors.ink }, dimStyle]}
+              />
             </Animated.View>
 
+            {/* Handle — drag to resize both panes. Dims while a drag is live;
+                the floating ghost handle below tracks the finger instead. */}
             <GestureDetector gesture={pan}>
               <Animated.View
                 style={[
                   styles.divider,
-                  { backgroundColor: colors.surface, borderBottomColor: colors.line },
+                  {
+                    backgroundColor: colors.surface,
+                    borderTopColor: colors.line,
+                    borderBottomColor: colors.line,
+                  },
+                  dividerRestStyle,
                 ]}
-                accessibilityLabel="Resize panel"
+                accessibilityLabel="Resize split"
                 accessibilityRole="adjustable">
-                <View style={[styles.grabber, { backgroundColor: colors.inkFaint }]} />
+                <Animated.View style={[styles.grabber, grabberStyle]} />
               </Animated.View>
             </GestureDetector>
 
+            {/* Bottom: bible / study / audio — independent scroll */}
             <Animated.View
-              style={[bottomStyle, { backgroundColor: colors.bg }]}
+              style={[styles.pane, bottomStyle, { backgroundColor: colors.bg }]}
               collapsable={false}>
-              <View style={styles.paneFill} collapsable={false}>
+              <View style={styles.paneBody}>
                 {mode === 'audio' ? (
                   <ScrollView
-                    style={styles.paneFill}
+                    style={styles.paneScroll}
                     keyboardShouldPersistTaps="handled"
                     nestedScrollEnabled
                     contentContainerStyle={{ paddingBottom: space[3] }}>
@@ -214,10 +263,28 @@ export function NoteBottomSplit({
                   />
                 ) : null}
               </View>
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.dim, { backgroundColor: colors.ink }, dimStyle]}
+              />
             </Animated.View>
-          </>
+
+            {/* Ghost handle — the only thing that actually moves live with the
+                finger. Floats above both panes at the drag position so the
+                split reads as one continuous motion instead of the content
+                lagging behind, the way real split-screen dividers behave. */}
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.ghostDivider,
+                { backgroundColor: colors.surface, shadowColor: colors.ink },
+                ghostDividerStyle,
+              ]}>
+              <View style={[styles.grabber, { backgroundColor: colors.accent }]} />
+            </Animated.View>
+          </View>
         ) : (
-          <View style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>{children}</View>
+          <View style={styles.paneBody}>{children}</View>
         )}
       </View>
 
@@ -235,14 +302,7 @@ export function NoteBottomSplit({
             return (
               <Pressable
                 key={m.id}
-                onPress={() => {
-                  if (m.id !== 'none') {
-                    ratio.value =
-                      useNoteUiStore.getState().splitRatioByMode[m.id] ??
-                      EDITOR_RATIO_DEFAULT;
-                  }
-                  setMode(m.id);
-                }}
+                onPress={() => setMode(m.id)}
                 hitSlop={4}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
@@ -272,27 +332,61 @@ export function NoteBottomSplit({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, minHeight: 0 },
+  root: {
+    flex: 1,
+    minHeight: 0,
+  },
   splitRegion: {
     flex: 1,
     minHeight: 0,
     overflow: 'hidden',
   },
-  paneFill: {
-    ...StyleSheet.absoluteFill,
+  pane: {
     overflow: 'hidden',
+  },
+  paneBody: {
+    flex: 1,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
+  paneScroll: {
+    flex: 1,
   },
   divider: {
     height: DIVIDER_H,
     alignItems: 'center',
     justifyContent: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    zIndex: 2,
+    zIndex: 5,
+    elevation: 4,
   },
   grabber: {
-    width: 44,
+    width: 40,
     height: 4,
     borderRadius: 2,
+  },
+  dim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0,
+  },
+  ghostDivider: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: DIVIDER_H,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    elevation: 8,
   },
   modeBar: {
     alignItems: 'center',

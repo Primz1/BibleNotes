@@ -29,6 +29,7 @@ type NotesState = {
   }) => Promise<Note>;
   saveActiveNote: (patch: {
     title?: string;
+    speaker?: string;
     content?: EditorDocument;
     favorite?: boolean;
     folderId?: string | null;

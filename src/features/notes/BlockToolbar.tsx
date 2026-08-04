@@ -5,7 +5,6 @@ import { CheckSquare, Link2, List } from 'lucide-react-native';
 import type { Block } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space } from '@/src/theme/tokens';
-import { canInsertBlockType } from './blockInsertGuard';
 
 export type BlockInsertType =
   | 'heading'
@@ -17,11 +16,11 @@ export type BlockInsertType =
 
 type Props = {
   onInsert: (type: BlockInsertType) => void;
-  /** Current note blocks — used to dim buttons that would spam empty rows. */
+  /** Kept for callers; formatting no longer dims buttons. */
   blocks?: Block[];
 };
 
-export function BlockToolbar({ onInsert, blocks }: Props) {
+export function BlockToolbar({ onInsert }: Props) {
   const { colors } = useTheme();
   const iconColor = colors.inkMuted;
 
@@ -51,24 +50,16 @@ export function BlockToolbar({ onInsert, blocks }: Props) {
 
   return (
     <View style={[styles.bar, { borderTopColor: colors.line, backgroundColor: colors.surface }]}>
-      {items.map((item) => {
-        const enabled = !blocks || canInsertBlockType(blocks, item.key);
-        return (
-          <Pressable
-            key={item.key}
-            onPress={() => {
-              if (!enabled) return;
-              onInsert(item.key);
-            }}
-            disabled={!enabled}
-            hitSlop={8}
-            style={[styles.btn, !enabled && styles.btnDisabled]}
-            accessibilityLabel={`Insert ${item.key}`}
-            accessibilityState={{ disabled: !enabled }}>
-            {item.node}
-          </Pressable>
-        );
-      })}
+      {items.map((item) => (
+        <Pressable
+          key={item.key}
+          onPress={() => onInsert(item.key)}
+          hitSlop={8}
+          style={styles.btn}
+          accessibilityLabel={`Format as ${item.key}`}>
+          {item.node}
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -87,8 +78,5 @@ const styles = StyleSheet.create({
     minHeight: 28,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  btnDisabled: {
-    opacity: 0.28,
   },
 });

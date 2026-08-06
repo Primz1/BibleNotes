@@ -11,7 +11,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.churchnotes.app",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Allow Church Notes to record sermon audio for on-device transcription.",
+        "NSMicrophoneUsageDescription": "Church Notes records audio so it can transcribe sermons on your device.",
         "NSSpeechRecognitionUsageDescription": "Optional system speech recognition for live captions; sermon transcription runs on-device with Whisper."
       }
     },
@@ -52,7 +52,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow Church Notes to record sermon audio."
+          "microphonePermission": "Church Notes records audio so it can transcribe sermons on your device."
         }
       ],
       [

@@ -11,10 +11,14 @@ export type ParagraphBlock = {
   text: string;
 };
 
+export type BulletListStyle = 'disc' | 'dash' | 'asterisk' | 'number' | 'letter';
+
 export type BulletBlock = {
   id: string;
   type: 'bullet';
   text: string;
+  /** Visual list marker. Omit or `disc` = classic • bullet. */
+  listStyle?: BulletListStyle;
 };
 
 export type ChecklistBlock = {
@@ -28,14 +32,18 @@ export type QuoteBlock = {
   id: string;
   type: 'quote';
   text: string;
+  /** Who said it. Optional — the line only persists once it's filled in. */
+  attribution?: string;
 };
 
 export type ScriptureBlock = {
   id: string;
   type: 'scripture';
   refId: string;
-  /** Display label until Bible DB arrives in Phase 2 */
+  /** Canonical reference label, e.g. "John 3:16" — not freeform notes. */
   label?: string;
+  /** Optional note written above the verse card; does not change the reference. */
+  note?: string;
 };
 
 export type NoteLinkBlock = {

@@ -303,12 +303,26 @@ export default function SettingsScreen() {
         <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
           About
         </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Church Notes</Text>
-          <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, marginTop: 4 }}>
-            Offline-first notes for sermon and study. Bundled texts (WEB, WEBBE, BSB, ASV,
-            KJV) are public domain. Strong&apos;s dictionary © Open Scriptures (CC-BY-SA).
-          </Text>
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line, gap: 14 }]}>
+          <View>
+            <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Church Notes</Text>
+            <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, marginTop: 4 }}>
+              Offline-first notes for sermon and study. Notes and audio stay on your device unless
+              you opt into a future cloud feature.
+            </Text>
+          </View>
+          {(
+            [
+              { label: 'Privacy Policy', href: '/legal/privacy' },
+              { label: 'Terms of Use', href: '/legal/terms' },
+              { label: 'Credits & Attribution', href: '/legal/credits' },
+              { label: 'Open Source Licenses', href: '/legal/licenses' },
+            ] as const
+          ).map((row) => (
+            <Pressable key={row.href} onPress={() => router.push(row.href)} hitSlop={8}>
+              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{row.label}</Text>
+            </Pressable>
+          ))}
         </View>
       </View>
 

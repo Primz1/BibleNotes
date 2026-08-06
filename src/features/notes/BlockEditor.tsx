@@ -16,14 +16,28 @@ import { createBlockId } from '@/src/types/blocks';
 import { RibbonVerse } from '@/src/features/references/RibbonVerse';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space, type as typeScale } from '@/src/theme/tokens';
-import { detectReferenceInText } from '@/src/utils/parseReference';
-import { BlockToolbar, type BlockInsertType } from './BlockToolbar';
+import { detectReferenceInText, parseReference } from '@/src/utils/parseReference';
+import { BlockToolbar, type BlockInsertType, type FormatOptions } from './BlockToolbar';
 import {
   canInsertBlockType,
-  DEFAULT_SCRIPTURE_LABEL,
   isAutoCleanableUnusedBlock,
 } from './blockInsertGuard';
-import { convertBlockToType } from './blockFormat';
+import {
+  convertBlockToType,
+  createSameType,
+  isFormattedLine,
+  planFormatEnter,
+  planFormatEnterAtCaret,
+  unwrapToParagraph,
+  type FormatEnterPlan,
+} from './blockFormat';
+import {
+  bulletBlockFields,
+  bulletMarkerLabel,
+  consecutiveBulletIndex,
+  getBulletListStyle,
+} from './bulletListStyle';
+import { noteHasScriptureRef } from './scriptureRefs';
 
 type Props = {
   document: EditorDocument;
@@ -35,7 +49,7 @@ type Props = {
 
 export type BlockEditorHandle = {
   /** Convert the focused line, or append a new block if nothing is focused. */
-  applyFormat: (kind: BlockInsertType) => void;
+  applyFormat: (kind: BlockInsertType, opts?: FormatOptions) => void;
 };
 
 type Selection = { start: number; end: number };
@@ -65,7 +79,7 @@ function getBlockText(block: Block): string {
     case 'quote':
       return block.text;
     case 'scripture':
-      return block.label ?? '';
+      return block.note ?? '';
     case 'noteLink':
       return block.label;
     default:
@@ -82,7 +96,7 @@ function appendBlockText(block: Block, suffix: string): Block {
     case 'quote':
       return { ...block, text: block.text + suffix };
     case 'scripture':
-      return { ...block, label: (block.label ?? '') + suffix };
+      return { ...block, note: (block.note ?? '') + suffix };
     case 'noteLink':
       return { ...block, label: block.label + suffix };
     default:
@@ -98,6 +112,45 @@ function updateBlock(blocks: Block[], id: string, updater: (b: Block) => Block):
     }
     return block;
   });
+}
+
+/** Insert `next` immediately after the block with `id` (walks sections). */
+function insertBlockAfter(blocks: Block[], id: string, next: Block): Block[] {
+  return blocks.flatMap((block) => {
+    if (block.id === id) return [block, next];
+    if (block.type === 'section') {
+      return [{ ...block, children: insertBlockAfter(block.children, id, next) }];
+    }
+    return [block];
+  });
+}
+
+/** Insert `prev` immediately before the block with `id` (walks sections). */
+function insertBlockBefore(blocks: Block[], id: string, prev: Block): Block[] {
+  return blocks.flatMap((block) => {
+    if (block.id === id) return [prev, block];
+    if (block.type === 'section') {
+      return [{ ...block, children: insertBlockBefore(block.children, id, prev) }];
+    }
+    return [block];
+  });
+}
+
+function setTextCapableText(block: Block, text: string): Block {
+  switch (block.type) {
+    case 'heading':
+    case 'paragraph':
+    case 'bullet':
+    case 'checklist':
+    case 'quote':
+      return { ...block, text };
+    case 'noteLink':
+      return { ...block, label: text };
+    case 'scripture':
+      return { ...block, note: text };
+    default:
+      return block;
+  }
 }
 
 function removeBlock(blocks: Block[], id: string): Block[] {
@@ -137,7 +190,11 @@ function findBlock(blocks: Block[], id: string): Block | null {
 }
 
 /**
- * Backspace at caret 0: remove empty/unused current, or merge text into previous.
+ * Backspace at caret 0:
+ * 1. Formatted line (bullet/heading/…) → unwrap to paragraph, keep text
+ * 2. Previous block is scripture → remove that verse card (atomic)
+ * 3. Empty/unused insert → remove
+ * 4. Otherwise merge text into the previous block
  * Keeps at least one empty paragraph baseline.
  */
 function backspaceAtBlockStart(
@@ -161,14 +218,42 @@ function backspaceAtBlockStart(
   const unused = isAutoCleanableUnusedBlock(current);
   const empty = text.length === 0 || unused;
 
+  // Cursor before first word on a formatted line → strip the format, keep text.
+  if (!empty && current.type !== 'paragraph') {
+    const plain = unwrapToParagraph(current);
+    if (plain) {
+      return {
+        blocks: updateBlock(blocks, currentId, () => plain),
+        focusId: currentId,
+        caret: 0,
+      };
+    }
+  }
+
   if (idx === 0) {
     if (!empty) return null;
     // First block unused/empty — remove unless it's the only paragraph baseline
     if (current.type === 'paragraph' && blocks.length === 1) return null;
-    return { blocks: ensureBaseline(removeBlock(blocks, currentId)), focusId: null, caret: 0 };
+    const remaining = ensureBaseline(removeBlock(blocks, currentId));
+    // Always explicitly refocus back into the body — never leave focus
+    // undecided at the top of the note, which is how a stray Backspace can
+    // end up landing in the title field above instead of staying put.
+    const newFirst = collectTextCapable(remaining)[0] ?? null;
+    return { blocks: remaining, focusId: newFirst?.id ?? null, caret: 0 };
   }
 
   const prev = flat[idx - 1];
+
+  // Scripture cards are atomic: Backspace at the start of the block after one
+  // removes the verse (so you can tap below the ribbon and delete it).
+  if (prev.type === 'scripture') {
+    return {
+      blocks: ensureBaseline(removeBlock(blocks, prev.id)),
+      focusId: currentId,
+      caret: 0,
+    };
+  }
+
   if (empty) {
     return {
       blocks: ensureBaseline(removeBlock(blocks, currentId)),
@@ -187,19 +272,19 @@ function backspaceAtBlockStart(
   };
 }
 
-function createBlock(kind: BlockInsertType): Block {
+function createBlock(kind: BlockInsertType, opts?: FormatOptions): Block {
   const id = createBlockId();
   switch (kind) {
     case 'heading':
       return { id, type: 'heading', level: 2, text: '' };
     case 'bullet':
-      return { id, type: 'bullet', text: '' };
+      return { id, type: 'bullet', text: '', ...bulletBlockFields(opts?.listStyle) };
     case 'checklist':
       return { id, type: 'checklist', text: '', checked: false };
     case 'quote':
       return { id, type: 'quote', text: '' };
     case 'scripture':
-      return { id, type: 'scripture', refId: id, label: DEFAULT_SCRIPTURE_LABEL };
+      return { id, type: 'scripture', refId: id, label: '', note: '' };
     case 'noteLink':
       return { id, type: 'noteLink', targetId: '', label: '' };
   }
@@ -220,6 +305,20 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   const pendingFocusRef = useRef<{ id: string; caret: number } | null>(null);
   /** Last focused text block — kept across toolbar taps (which blur the input). */
   const focusedBlockIdRef = useRef<string | null>(null);
+  /** Empty list items created by Enter — skip prune-on-blur until focus settles. */
+  const pruneGuardRef = useRef(new Set<string>());
+  /** Blur-prunes waiting to run, so a toolbar tap can cancel them. */
+  const pendingPruneRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /** Prevents submitBehavior + newline onChangeText from both creating a bullet. */
+  const enterLockRef = useRef(false);
+  /** Newly mounted block should take focus via autoFocus (more reliable than focus()). */
+  const [autoFocusId, setAutoFocusId] = useState<string | null>(null);
+  /** Quote currently offering its "— who said it" line. Never persisted: an
+   *  attribution left blank disappears again as soon as you move on. */
+  const [attrOpenId, setAttrOpenId] = useState<string | null>(null);
+  const attrCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [editingScriptureRefId, setEditingScriptureRefId] = useState<string | null>(null);
+  const [scriptureRefDraft, setScriptureRefDraft] = useState('');
   const [focusTick, setFocusTick] = useState(0);
   const referenceCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -272,6 +371,17 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       setFocusTick((t) => t + 1);
       return;
     }
+    // Tapping the pad below a finished quote means "I'm done quoting" — start a
+    // plain line rather than dropping the caret back inside the quote.
+    if (target.type === 'quote' && getBlockText(target).trim()) {
+      const id = createBlockId();
+      const next = [...blocks, { id, type: 'paragraph' as const, text: '' }];
+      onChange({ ...documentRef.current, blocks: next });
+      pendingFocusRef.current = { id, caret: 0 };
+      setFocusTick((t) => t + 1);
+      return;
+    }
+
     const caret = getBlockText(target).length;
     const input = inputRefs.current.get(target.id);
     if (input) {
@@ -290,24 +400,59 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     pendingFocusRef.current = null;
     const id = pending.id;
     const caret = pending.caret;
-    requestAnimationFrame(() => {
+    let attempts = 0;
+    const tryFocus = () => {
       const input = inputRefs.current.get(id);
-      if (!input) return;
-      input.focus();
-      input.setNativeProps?.({
-        selection: { start: caret, end: caret },
-      });
-      selectionRef.current.set(id, { start: caret, end: caret });
-    });
+      if (input) {
+        input.focus();
+        // Selection after focus — some Android builds ignore setNativeProps
+        // if applied in the same frame as focus.
+        requestAnimationFrame(() => {
+          input.setNativeProps?.({
+            selection: { start: caret, end: caret },
+          });
+          selectionRef.current.set(id, { start: caret, end: caret });
+        });
+        return;
+      }
+      if (attempts++ < 10) {
+        requestAnimationFrame(tryFocus);
+      }
+    };
+    requestAnimationFrame(tryFocus);
   }, [document.blocks, focusTick]);
 
   const onInsert = useCallback(
-    (kind: BlockInsertType) => {
+    (kind: BlockInsertType, opts?: FormatOptions) => {
+      // Tapping the toolbar blurred the input and queued a prune of the block
+      // we're about to format. Cancel it, or we restyle a block that is about
+      // to be deleted out from under us.
+      for (const timer of pendingPruneRef.current.values()) clearTimeout(timer);
+      pendingPruneRef.current.clear();
+
       const focusId = focusedBlockIdRef.current;
       const focused = focusId ? findBlock(documentRef.current.blocks, focusId) : null;
 
       if (focused && isTextCapable(focused)) {
         if (focused.type === kind) {
+          // Already a bullet — allow switching list style (tap vs long-press).
+          if (kind === 'bullet' && opts?.listStyle) {
+            const nextStyle = opts.listStyle;
+            const currentStyle =
+              focused.type === 'bullet' ? getBulletListStyle(focused) : 'disc';
+            if (currentStyle !== nextStyle) {
+              const sel = selectionRef.current.get(focusId!);
+              const caret = sel?.start ?? getBlockText(focused).length;
+              setBlocks(
+                updateBlock(documentRef.current.blocks, focusId!, (b) =>
+                  convertBlockToType(b, kind, opts)
+                )
+              );
+              pendingFocusRef.current = { id: focusId!, caret };
+              setFocusTick((t) => t + 1);
+              return;
+            }
+          }
           // Already this type — keep focus; tapping again is a no-op.
           const sel = selectionRef.current.get(focusId!);
           const caret = sel?.start ?? getBlockText(focused).length;
@@ -317,19 +462,68 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         }
         const sel = selectionRef.current.get(focusId!);
         const caret = sel?.start ?? getBlockText(focused).length;
+        if (kind === 'scripture') {
+          // Convert in place, then put an empty paragraph under the verse so
+          // the user can type after it / Backspace to remove the card.
+          const afterId = createBlockId();
+          const after: Block = { id: afterId, type: 'paragraph', text: '' };
+          const converted = updateBlock(documentRef.current.blocks, focusId!, (b) =>
+            convertBlockToType(b, kind, opts)
+          );
+          setBlocks(insertBlockAfter(converted, focusId!, after));
+          // Open the reference field — never invent a default verse.
+          setEditingScriptureRefId(focusId!);
+          setScriptureRefDraft('');
+          pendingFocusRef.current = null;
+          focusedBlockIdRef.current = focusId!;
+          pruneGuardRef.current.add(focusId!);
+          pruneGuardRef.current.add(afterId);
+          setTimeout(() => {
+            pruneGuardRef.current.delete(focusId!);
+            pruneGuardRef.current.delete(afterId);
+          }, 500);
+          setFocusTick((t) => t + 1);
+          return;
+        }
         setBlocks(
-          updateBlock(documentRef.current.blocks, focusId!, (b) => convertBlockToType(b, kind))
+          updateBlock(documentRef.current.blocks, focusId!, (b) =>
+            convertBlockToType(b, kind, opts)
+          )
         );
         pendingFocusRef.current = { id: focusId!, caret };
         setFocusTick((t) => t + 1);
         return;
       }
 
-      if (!canInsertBlockType(documentRef.current.blocks, kind)) return;
-      const created = createBlock(kind);
+      // Picking a list style is deliberate intent — never let the
+      // "an unused block of this kind already exists" guard swallow it.
+      const explicitListStyle = kind === 'bullet' && !!opts?.listStyle;
+      if (!explicitListStyle && !canInsertBlockType(documentRef.current.blocks, kind)) return;
+      const created = createBlock(kind, opts);
+      if (kind === 'scripture') {
+        const afterId = createBlockId();
+        const after: Block = { id: afterId, type: 'paragraph', text: '' };
+        setBlocks([...documentRef.current.blocks, created, after]);
+        setEditingScriptureRefId(created.id);
+        setScriptureRefDraft('');
+        pendingFocusRef.current = null;
+        focusedBlockIdRef.current = created.id;
+        pruneGuardRef.current.add(created.id);
+        pruneGuardRef.current.add(afterId);
+        setTimeout(() => {
+          pruneGuardRef.current.delete(created.id);
+          pruneGuardRef.current.delete(afterId);
+        }, 500);
+        setFocusTick((t) => t + 1);
+        return;
+      }
       setBlocks([...documentRef.current.blocks, created]);
       pendingFocusRef.current = { id: created.id, caret: 0 };
       focusedBlockIdRef.current = created.id;
+      // Toolbar-created blocks start empty; hold off the blur-prune until
+      // focus actually lands on them (same protection Enter-created ones get).
+      pruneGuardRef.current.add(created.id);
+      setTimeout(() => pruneGuardRef.current.delete(created.id), 500);
       setFocusTick((t) => t + 1);
     },
     [setBlocks]
@@ -337,23 +531,84 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
 
   useImperativeHandle(ref, () => ({ applyFormat: onInsert }), [onInsert]);
 
+  /**
+   * Deferred so a toolbar tap can cancel it. Tapping the toolbar blurs the
+   * input, and an immediate prune deleted a brand-new empty bullet before the
+   * user picked a list style — the style then landed on a block that no longer
+   * existed, which read as "every pick is still a plain bullet".
+   */
   const pruneIfUnused = useCallback(
     (blockId: string) => {
-      const blocks = documentRef.current.blocks;
-      const block = findBlock(blocks, blockId);
-      if (!block || !isAutoCleanableUnusedBlock(block)) return;
-      // Never wipe the sole empty paragraph baseline
-      if (
-        blocks.length === 1 &&
-        blocks[0].type === 'paragraph' &&
-        blocks[0].id === blockId
-      ) {
-        return;
-      }
-      setBlocks(ensureBaseline(removeBlock(blocks, blockId)));
+      if (pruneGuardRef.current.has(blockId)) return;
+      const queued = pendingPruneRef.current.get(blockId);
+      if (queued) clearTimeout(queued);
+      const timer = setTimeout(() => {
+        pendingPruneRef.current.delete(blockId);
+        if (pruneGuardRef.current.has(blockId)) return;
+        if (pendingFocusRef.current?.id === blockId) return;
+        const blocks = documentRef.current.blocks;
+        const block = findBlock(blocks, blockId);
+        if (!block || !isAutoCleanableUnusedBlock(block)) return;
+        // Never wipe the sole empty paragraph baseline
+        if (
+          blocks.length === 1 &&
+          blocks[0].type === 'paragraph' &&
+          blocks[0].id === blockId
+        ) {
+          return;
+        }
+        setBlocks(ensureBaseline(removeBlock(blocks, blockId)));
+      }, 220);
+      pendingPruneRef.current.set(blockId, timer);
     },
     [setBlocks]
   );
+
+  useEffect(() => {
+    const pending = pendingPruneRef.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
+      if (attrCloseTimerRef.current) clearTimeout(attrCloseTimerRef.current);
+    };
+  }, []);
+
+  /** Offer the attribution line while the user is working in this quote. */
+  const openAttribution = useCallback((blockId: string) => {
+    if (attrCloseTimerRef.current) clearTimeout(attrCloseTimerRef.current);
+    setAttrOpenId(blockId);
+  }, []);
+
+  /**
+   * Deferred so moving between the quote body and its attribution doesn't
+   * close the line mid-tap. Once focus really leaves the quote, a blank
+   * attribution disappears rather than leaving an empty line behind.
+   */
+  const scheduleCloseAttribution = useCallback(() => {
+    if (attrCloseTimerRef.current) clearTimeout(attrCloseTimerRef.current);
+    attrCloseTimerRef.current = setTimeout(() => setAttrOpenId(null), 220);
+  }, []);
+
+  const guardPrune = useCallback((id: string) => {
+    pruneGuardRef.current.add(id);
+  }, []);
+
+  const releasePruneGuard = useCallback((id: string) => {
+    // Keep the new empty bullet alive through focus/layout churn after Enter.
+    setTimeout(() => {
+      pruneGuardRef.current.delete(id);
+    }, 500);
+  }, []);
+
+  const requestFocus = useCallback((id: string, caret: number, opts?: { isNew?: boolean }) => {
+    pendingFocusRef.current = { id, caret };
+    focusedBlockIdRef.current = id;
+    if (opts?.isNew) {
+      guardPrune(id);
+      setAutoFocusId(id);
+    }
+    setFocusTick((t) => t + 1);
+  }, [guardPrune]);
 
   const handleBackspaceAtStart = useCallback(
     (blockId: string) => {
@@ -364,13 +619,118 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       if (!result) return;
 
       if (result.focusId) {
-        pendingFocusRef.current = { id: result.focusId, caret: result.caret };
+        requestFocus(result.focusId, result.caret);
       }
       setBlocks(result.blocks);
-      setFocusTick((t) => t + 1);
     },
-    [setBlocks]
+    [requestFocus, setBlocks]
   );
+
+  /** Apply a FormatEnterPlan (create next bullet, unwrap, etc.) and focus. */
+  const applyFormatEnterPlan = useCallback(
+    (blockId: string, block: Block, plan: FormatEnterPlan): boolean => {
+      if (plan.kind === 'unwrap') {
+        const plain = unwrapToParagraph(block);
+        if (!plain) return false;
+        requestFocus(blockId, 0);
+        setBlocks(updateBlock(documentRef.current.blocks, blockId, () => plain));
+        return true;
+      }
+
+      if (plan.kind === 'insertAbove') {
+        const empty = createSameType(block, createBlockId());
+        if (!empty) return false;
+        let next = updateBlock(documentRef.current.blocks, blockId, (b) =>
+          setTextCapableText(b, plan.text)
+        );
+        next = insertBlockBefore(next, blockId, empty);
+        requestFocus(empty.id, 0, { isNew: true });
+        setBlocks(next);
+        return true;
+      }
+
+      if (plan.kind === 'exitToParagraph') {
+        const paragraph: Block = { id: createBlockId(), type: 'paragraph', text: '' };
+        const withText = updateBlock(documentRef.current.blocks, blockId, (b) =>
+          setTextCapableText(b, plan.text)
+        );
+        requestFocus(paragraph.id, 0, { isNew: true });
+        setBlocks(insertBlockAfter(withText, blockId, paragraph));
+        return true;
+      }
+
+      // Mid/end: keep format on both halves (continue list / same type).
+      const belowId = createBlockId();
+      const below = createSameType(block, belowId, plan.after);
+      if (!below) return false;
+      const withText = updateBlock(documentRef.current.blocks, blockId, (b) =>
+        setTextCapableText(b, plan.before)
+      );
+      requestFocus(belowId, 0, { isNew: true });
+      setBlocks(insertBlockAfter(withText, blockId, below));
+      return true;
+    },
+    [requestFocus, setBlocks]
+  );
+
+  /** Enter on bullet/heading/quote/… — newline fallback (see planFormatEnter). */
+  const handleFormattedTextChange = useCallback(
+    (blockId: string, text: string): boolean => {
+      if (enterLockRef.current) {
+        // Submit already handled this Enter — strip the newline only.
+        return true;
+      }
+      const block = findBlock(documentRef.current.blocks, blockId);
+      if (!block) return false;
+      const plan = planFormatEnter(block, text);
+      if (!plan) return false;
+      enterLockRef.current = true;
+      setTimeout(() => {
+        enterLockRef.current = false;
+      }, 80);
+      return applyFormatEnterPlan(blockId, block, plan);
+    },
+    [applyFormatEnterPlan]
+  );
+
+  /** Enter via submitBehavior="submit" — moves cursor to the next list item. */
+  const handleFormatSubmit = useCallback(
+    (blockId: string) => {
+      if (enterLockRef.current) return;
+      const block = findBlock(documentRef.current.blocks, blockId);
+      if (!block || !isFormattedLine(block)) return;
+      const text = getBlockText(block);
+      const sel = selectionRef.current.get(blockId);
+      // Prefer a real caret when we have one; default to end (next bullet).
+      const caret =
+        sel && sel.start === sel.end ? sel.start : text.length;
+      const plan = planFormatEnterAtCaret(block, text, caret);
+      if (!plan) return;
+      enterLockRef.current = true;
+      setTimeout(() => {
+        enterLockRef.current = false;
+      }, 80);
+      applyFormatEnterPlan(blockId, block, plan);
+    },
+    [applyFormatEnterPlan]
+  );
+
+  const syncSelectionOnType = useCallback((blockId: string, prevText: string, nextText: string) => {
+    const sel = selectionRef.current.get(blockId);
+    // Typing at end often skips selection events on Android — keep caret in sync.
+    if (
+      sel &&
+      sel.start === sel.end &&
+      sel.start === prevText.length &&
+      nextText.length > prevText.length &&
+      nextText.startsWith(prevText)
+    ) {
+      selectionRef.current.set(blockId, {
+        start: nextText.length,
+        end: nextText.length,
+      });
+    }
+  }, []);
 
   const bindInput = useCallback(
     (blockId: string) => ({
@@ -380,6 +740,8 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       },
       onFocus: () => {
         focusedBlockIdRef.current = blockId;
+        if (autoFocusId === blockId) setAutoFocusId(null);
+        if (pruneGuardRef.current.has(blockId)) releasePruneGuard(blockId);
         onEngageRef.current?.();
       },
       onSelectionChange: (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
@@ -400,7 +762,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       },
       onBlur: () => pruneIfUnused(blockId),
     }),
-    [handleBackspaceAtStart, pruneIfUnused]
+    [autoFocusId, handleBackspaceAtStart, pruneIfUnused, releasePruneGuard]
   );
 
   const convertToScripture = useCallback(
@@ -428,7 +790,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     [setBlocks]
   );
 
-  const renderBlock = (block: Block, depth = 0) => {
+  const renderBlock = (block: Block, depth = 0, siblings: Block[] = document.blocks) => {
     const padLeft = depth * 9;
     const inputBind = isTextCapable(block) ? bindInput(block.id) : null;
 
@@ -470,30 +832,122 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
             />
           </Pressable>
           {!block.collapsed
-            ? block.children.map((child) => renderBlock(child, depth + 1))
+            ? block.children.map((child) => renderBlock(child, depth + 1, block.children))
             : null}
         </View>
       );
     }
 
     if (block.type === 'scripture') {
+      const rawLabel = (block.label ?? '').trim();
+      const parsed = parseReference(rawLabel);
+      const displayLabel = parsed?.label ?? rawLabel;
+      const note = block.note ?? '';
+      const editingRef = editingScriptureRefId === block.id;
+      const hasReference = displayLabel.length > 0;
+
+      const deleteScripture = () => {
+        const flat = collectTextCapable(documentRef.current.blocks);
+        const idx = flat.findIndex((b) => b.id === block.id);
+        const prev = idx > 0 ? flat[idx - 1] : null;
+        const nextBlocks = ensureBaseline(removeBlock(documentRef.current.blocks, block.id));
+        if (prev) {
+          pendingFocusRef.current = {
+            id: prev.id,
+            caret: getBlockText(prev).length,
+          };
+          focusedBlockIdRef.current = prev.id;
+        } else {
+          focusedBlockIdRef.current = null;
+        }
+        setEditingScriptureRefId(null);
+        setBlocks(nextBlocks);
+        setFocusTick((t) => t + 1);
+      };
+
       return (
-        <View key={block.id} style={{ marginLeft: padLeft }}>
-          <RibbonVerse label={block.label || 'John 3:16'} />
+        <View key={block.id} style={{ marginLeft: padLeft, marginTop: space[2] }}>
           <TextInput
             {...inputBind}
-            value={block.label ?? ''}
-            onChangeText={(label) =>
+            value={note}
+            onChangeText={(nextNote) =>
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
-                  b.type === 'scripture' ? { ...b, label } : b
+                  b.type === 'scripture' ? { ...b, note: nextNote } : b
                 )
               )
             }
-            placeholder="Edit reference…"
+            onKeyPress={(e) => {
+              if (e.nativeEvent.key !== 'Backspace') return;
+              if (note.length === 0) {
+                deleteScripture();
+              }
+            }}
+            placeholder="Write a note…"
             placeholderTextColor={colors.inkFaint}
-            style={[styles.scriptureEdit, { color: colors.inkFaint, fontFamily: fonts.ui }]}
+            multiline
+            textAlignVertical="top"
+            style={[
+              styles.readingInput,
+              {
+                color: colors.ink,
+                fontFamily: fonts.reading,
+                marginBottom: 4,
+              },
+            ]}
           />
+          {editingRef || !hasReference ? (
+            <TextInput
+              value={editingRef ? scriptureRefDraft : ''}
+              onChangeText={(t) => {
+                setEditingScriptureRefId(block.id);
+                setScriptureRefDraft(t);
+              }}
+              onFocus={() => {
+                setEditingScriptureRefId(block.id);
+                setScriptureRefDraft(displayLabel);
+                focusedBlockIdRef.current = block.id;
+                onEngageRef.current?.();
+              }}
+              onKeyPress={(e) => {
+                if (e.nativeEvent.key !== 'Backspace') return;
+                if (scriptureRefDraft.length > 0) return;
+                deleteScripture();
+              }}
+              onBlur={() => {
+                const raw = scriptureRefDraft.trim();
+                const hit = parseReference(raw);
+                if (hit) {
+                  setBlocks(
+                    updateBlock(document.blocks, block.id, (b) =>
+                      b.type === 'scripture' ? { ...b, label: hit.label } : b
+                    )
+                  );
+                  setEditingScriptureRefId(null);
+                  return;
+                }
+                if (!raw) {
+                  deleteScripture();
+                  return;
+                }
+                setEditingScriptureRefId(null);
+              }}
+              autoFocus={editingRef || !hasReference}
+              placeholder="Type a reference (e.g. Romans 8:28)"
+              placeholderTextColor={colors.inkFaint}
+              style={[styles.scriptureEdit, { color: colors.accent, fontFamily: fonts.uiMedium }]}
+            />
+          ) : (
+            <Pressable
+              onLongPress={() => {
+                setEditingScriptureRefId(block.id);
+                setScriptureRefDraft(displayLabel);
+              }}
+              delayLongPress={350}
+              accessibilityHint="Long-press to edit the scripture reference">
+              <RibbonVerse label={displayLabel} />
+            </Pressable>
+          )}
         </View>
       );
     }
@@ -520,16 +974,27 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           <TextInput
             {...inputBind}
             value={block.text}
-            onChangeText={(text) =>
+            autoFocus={autoFocusId === block.id}
+            onChangeText={(text) => {
+              if (text.includes('\n')) {
+                if (handleFormattedTextChange(block.id, text)) return;
+                // Locked duplicate Enter — keep document text (no newline).
+                return;
+              }
+              syncSelectionOnType(block.id, block.text, text);
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
                   b.type === 'checklist' ? { ...b, text } : b
                 )
-              )
-            }
+              );
+            }}
+            onSubmitEditing={() => handleFormatSubmit(block.id)}
+            submitBehavior="submit"
+            returnKeyType="next"
             placeholder="Checklist item"
             placeholderTextColor={colors.inkFaint}
             multiline
+            textAlignVertical="top"
             style={[
               styles.uiInput,
               {
@@ -544,22 +1009,42 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     }
 
     if (block.type === 'bullet') {
+      const style = getBulletListStyle(block);
+      const index = consecutiveBulletIndex(siblings, block.id);
+      const marker = bulletMarkerLabel(style, index);
       return (
         <View key={block.id} style={[styles.row, { paddingLeft: padLeft + 9 }]}>
-          <Text style={{ color: colors.inkMuted, marginTop: 2 }}>•</Text>
+          <Text
+            style={[
+              typeScale.uiBody,
+              styles.bulletMarker,
+              { color: colors.inkMuted },
+            ]}>
+            {marker}
+          </Text>
           <TextInput
             {...inputBind}
             value={block.text}
-            onChangeText={(text) =>
+            autoFocus={autoFocusId === block.id}
+            onChangeText={(text) => {
+              if (text.includes('\n')) {
+                if (handleFormattedTextChange(block.id, text)) return;
+                return;
+              }
+              syncSelectionOnType(block.id, block.text, text);
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
                   b.type === 'bullet' ? { ...b, text } : b
                 )
-              )
-            }
+              );
+            }}
+            onSubmitEditing={() => handleFormatSubmit(block.id)}
+            submitBehavior="submit"
+            returnKeyType="next"
             placeholder="List item"
             placeholderTextColor={colors.inkFaint}
             multiline
+            textAlignVertical="top"
             style={[styles.uiInput, { color: colors.ink, fontFamily: fonts.ui }]}
           />
         </View>
@@ -567,28 +1052,63 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     }
 
     if (block.type === 'quote') {
+      const attribution = block.attribution ?? '';
+      // Offered while the quote is being worked on; kept only once filled in.
+      const showAttribution =
+        !!attribution.trim() || (attrOpenId === block.id && !!block.text.trim());
       return (
         <View
           key={block.id}
           style={[styles.quote, { borderLeftColor: colors.line, marginLeft: padLeft }]}>
           <TextInput
             {...inputBind}
+            onFocus={() => {
+              inputBind?.onFocus();
+              openAttribution(block.id);
+            }}
+            onBlur={() => {
+              inputBind?.onBlur();
+              scheduleCloseAttribution();
+            }}
             value={block.text}
-            onChangeText={(text) =>
+            onChangeText={(text) => {
+              if (handleFormattedTextChange(block.id, text)) return;
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
                   b.type === 'quote' ? { ...b, text } : b
                 )
-              )
-            }
+              );
+            }}
             placeholder="Quote"
             placeholderTextColor={colors.inkFaint}
             multiline
+            textAlignVertical="top"
             style={[
               styles.readingInput,
               { color: colors.inkMuted, fontFamily: fonts.readingItalic },
             ]}
           />
+          {showAttribution ? (
+            <TextInput
+              value={attribution}
+              onFocus={() => openAttribution(block.id)}
+              onBlur={scheduleCloseAttribution}
+              onChangeText={(next) =>
+                setBlocks(
+                  updateBlock(document.blocks, block.id, (b) =>
+                    b.type === 'quote' ? { ...b, attribution: next } : b
+                  )
+                )
+              }
+              placeholder="— Who said it?"
+              placeholderTextColor={colors.inkFaint}
+              accessibilityLabel="Quote attribution"
+              style={[
+                styles.quoteAttribution,
+                { color: colors.inkFaint, fontFamily: fonts.uiMedium },
+              ]}
+            />
+          ) : null}
         </View>
       );
     }
@@ -599,15 +1119,18 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           <TextInput
             {...inputBind}
             value={block.label}
-            onChangeText={(label) =>
+            onChangeText={(label) => {
+              if (handleFormattedTextChange(block.id, label)) return;
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
                   b.type === 'noteLink' ? { ...b, label } : b
                 )
-              )
-            }
+              );
+            }}
             placeholder="[[Note title]]"
             placeholderTextColor={colors.inkFaint}
+            multiline
+            textAlignVertical="top"
             style={[styles.uiInput, { color: colors.ink, fontFamily: fonts.uiMedium }]}
           />
         </View>
@@ -626,6 +1149,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           {...inputBind}
           value={block.text}
           onChangeText={(text) => {
+            if (block.type === 'heading' && handleFormattedTextChange(block.id, text)) return;
             setBlocks(
               updateBlock(document.blocks, block.id, (b) => {
                 if (b.type === 'heading' || b.type === 'paragraph') return { ...b, text };
@@ -664,6 +1188,15 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           placeholder={isHeading ? 'Heading' : 'Start writing…'}
           placeholderTextColor={colors.inkFaint}
           multiline
+          textAlignVertical="top"
+          {...(isHeading
+            ? {
+                onSubmitEditing: () => handleFormatSubmit(block.id),
+                submitBehavior: 'submit' as const,
+                returnKeyType: 'next' as const,
+                autoFocus: autoFocusId === block.id,
+              }
+            : null)}
           style={[
             isHeading ? styles.headingInput : styles.readingInput,
             {
@@ -689,7 +1222,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   return (
     <View style={styles.root}>
       <View style={styles.body}>
-        {document.blocks.map((block) => renderBlock(block))}
+        {document.blocks.map((block) => renderBlock(block, 0, document.blocks))}
         {/* Tap empty pad area → focus last paragraph */}
         <Pressable
           style={styles.padFill}
@@ -731,6 +1264,11 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 0,
   },
+  bulletMarker: {
+    minWidth: 22,
+    textAlign: 'right',
+    marginTop: 1,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -748,6 +1286,11 @@ const styles = StyleSheet.create({
     borderLeftWidth: 2,
     paddingLeft: space[3],
     marginTop: space[3],
+  },
+  quoteAttribution: {
+    ...typeScale.label,
+    padding: 0,
+    marginTop: 4,
   },
   sectionHeader: {
     flexDirection: 'row',

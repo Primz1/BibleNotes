@@ -1,9 +1,24 @@
 import type { EditorDocument, Block } from '@/src/types/blocks';
+import {
+  bulletMarkerLabel,
+  consecutiveBulletIndex,
+  getBulletListStyle,
+} from '@/src/features/notes/bulletListStyle';
 import { formatReference, getBookById } from '@/src/utils/bookNames';
+
+function bulletMarkdownPrefix(blocks: Block[], index: number): string {
+  const b = blocks[index];
+  if (b.type !== 'bullet') return '-';
+  const style = getBulletListStyle(b);
+  if (style === 'disc' || style === 'dash') return '-';
+  if (style === 'asterisk') return '*';
+  return bulletMarkerLabel(style, consecutiveBulletIndex(blocks, b.id));
+}
 
 function flatten(blocks: Block[], lines: string[], depth = 0) {
   const pad = '  '.repeat(depth);
-  for (const b of blocks) {
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
     switch (b.type) {
       case 'heading':
         lines.push(`${'#'.repeat(b.level)} ${b.text}`);
@@ -12,15 +27,20 @@ function flatten(blocks: Block[], lines: string[], depth = 0) {
         lines.push(b.text);
         break;
       case 'bullet':
-        lines.push(`${pad}- ${b.text}`);
+        lines.push(`${pad}${bulletMarkdownPrefix(blocks, i)} ${b.text}`);
         break;
       case 'checklist':
         lines.push(`${pad}- [${b.checked ? 'x' : ' '}] ${b.text}`);
         break;
       case 'quote':
         lines.push(`> ${b.text}`);
+        if ((b.attribution ?? '').trim()) {
+          lines.push('>');
+          lines.push(`> — ${b.attribution!.trim()}`);
+        }
         break;
       case 'scripture':
+        if ((b.note ?? '').trim()) lines.push(b.note!.trim());
         lines.push(`> **${b.label ?? 'Scripture'}**`);
         break;
       case 'noteLink':
@@ -55,18 +75,34 @@ export function documentToHtml(title: string, doc: EditorDocument): string {
         case 'paragraph':
           mdish.push(`<p style="font-family: Georgia, serif; line-height:1.65">${escapeHtml(b.text)}</p>`);
           break;
-        case 'bullet':
-          mdish.push(`<p>• ${escapeHtml(b.text)}</p>`);
+        case 'bullet': {
+          const mark = bulletMarkerLabel(
+            getBulletListStyle(b),
+            consecutiveBulletIndex(blocks, b.id)
+          );
+          mdish.push(`<p>${escapeHtml(mark)} ${escapeHtml(b.text)}</p>`);
           break;
+        }
         case 'checklist':
           mdish.push(`<p>${b.checked ? '☑' : '☐'} ${escapeHtml(b.text)}</p>`);
           break;
-        case 'quote':
+        case 'quote': {
+          const cite = (b.attribution ?? '').trim()
+            ? `<footer style="margin-top:6px;font-size:13px;color:#A8A093">— ${escapeHtml(
+                b.attribution!.trim()
+              )}</footer>`
+            : '';
           mdish.push(
-            `<blockquote style="border-left:2px solid #E7E2D9;padding-left:12px;color:#6B6259">${escapeHtml(b.text)}</blockquote>`
+            `<blockquote style="border-left:2px solid #E7E2D9;padding-left:12px;color:#6B6259">${escapeHtml(b.text)}${cite}</blockquote>`
           );
           break;
+        }
         case 'scripture':
+          if ((b.note ?? '').trim()) {
+            mdish.push(
+              `<p style="font-family: Georgia, serif; line-height:1.65">${escapeHtml(b.note!.trim())}</p>`
+            );
+          }
           mdish.push(
             `<p style="color:#9B2C2C;font-weight:600;border-left:2px solid #9B2C2C;padding-left:12px">${escapeHtml(b.label ?? '')}</p>`
           );

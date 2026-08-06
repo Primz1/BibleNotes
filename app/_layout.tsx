@@ -277,6 +277,10 @@ function RootNav() {
           name="settings"
           options={{ presentation: 'modal', headerShown: false }}
         />
+        <Stack.Screen name="legal/privacy" />
+        <Stack.Screen name="legal/terms" />
+        <Stack.Screen name="legal/credits" />
+        <Stack.Screen name="legal/licenses" />
       </Stack>
     </>
   );

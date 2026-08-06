@@ -25,10 +25,12 @@ import { getAppDb } from '@/src/database';
 import { getBacklinks, syncLinksFromLabels } from '@/src/database/app/links';
 import { useFoldersStore } from '@/src/features/folders/store';
 import { BlockEditor, type BlockEditorHandle } from '@/src/features/notes/BlockEditor';
-import { BlockToolbar, type BlockInsertType } from '@/src/features/notes/BlockToolbar';
+import { BlockToolbar, type BlockInsertType, type FormatOptions } from '@/src/features/notes/BlockToolbar';
 import { NoteBottomSplit } from '@/src/features/notes/NoteBottomSplit';
+import { noteHasScriptureRef } from '@/src/features/notes/scriptureRefs';
 import { hydrateNoteUi, useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import { useNotesStore } from '@/src/features/notes/store';
+import { useEditorHistory } from '@/src/features/notes/useEditorHistory';
 import { TemplatePicker } from '@/src/features/sermon/TemplatePicker';
 import { getTemplate, type SermonTemplateId } from '@/src/features/sermon/templates';
 import { documentToHtml, documentToMarkdown } from '@/src/services/export';
@@ -36,6 +38,7 @@ import type { Block, EditorDocument } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space, type } from '@/src/theme/tokens';
+import { parseReference } from '@/src/utils/parseReference';
 import { useLayoutScale } from '@/src/utils/scale';
 import { userFacingError } from '@/src/utils/userFacingError';
 
@@ -57,7 +60,9 @@ function blockHasText(block: Block): boolean {
     case 'quote':
       return block.text.trim().length > 0;
     case 'scripture':
-      return (block.label ?? '').trim().length > 0;
+      return (
+        (block.label ?? '').trim().length > 0 || (block.note ?? '').trim().length > 0
+      );
     case 'noteLink':
       return block.label.trim().length > 0;
     case 'section':
@@ -110,6 +115,8 @@ export default function NoteEditorScreen() {
   const bottomPaneMode = useNoteUiStore((s) => s.bottomPaneMode);
   const setBottomPaneMode = useNoteUiStore((s) => s.setBottomPaneMode);
   const setCurrentNoteId = useNoteUiStore((s) => s.setCurrentNoteId);
+  const history = useEditorHistory(typeof id === 'string' ? id : undefined);
+  const applyingHistory = useRef(false);
 
   useEffect(() => {
     void hydrateNoteUi();
@@ -214,6 +221,9 @@ export default function NoteEditorScreen() {
   };
 
   const onDocChange = (doc: EditorDocument) => {
+    if (!applyingHistory.current && document) {
+      history.record(document);
+    }
     setDocument(doc);
     if (noteHasBodyContent(doc)) setPadEngaged(true);
     scheduleSave({ title, speaker, content: doc });
@@ -221,17 +231,47 @@ export default function NoteEditorScreen() {
 
   const engagePad = useCallback(() => setPadEngaged(true), []);
 
-  const onInsert = (kind: BlockInsertType) => {
-    editorRef.current?.applyFormat(kind);
+  const onInsert = (kind: BlockInsertType, opts?: FormatOptions) => {
+    if (document) history.recordNow(document);
+    editorRef.current?.applyFormat(kind, opts);
+  };
+
+  const onUndo = () => {
+    if (!document) return;
+    const prev = history.undo(document);
+    if (!prev) return;
+    applyingHistory.current = true;
+    setDocument(prev);
+    scheduleSave({ title, speaker, content: prev });
+    applyingHistory.current = false;
+  };
+
+  const onRedo = () => {
+    if (!document) return;
+    const next = history.redo(document);
+    if (!next) return;
+    applyingHistory.current = true;
+    setDocument(next);
+    scheduleSave({ title, speaker, content: next });
+    applyingHistory.current = false;
   };
 
   const insertScriptureLabel = (label: string) => {
     if (!document) return;
+    if (noteHasScriptureRef(document.blocks, label)) return;
+    history.recordNow(document);
+    const parsed = parseReference(label);
     onDocChange({
       ...document,
       blocks: [
         ...document.blocks,
-        { id: createBlockId(), type: 'scripture', refId: createBlockId(), label },
+        {
+          id: createBlockId(),
+          type: 'scripture',
+          refId: createBlockId(),
+          label: parsed?.label ?? label,
+          note: '',
+        },
       ],
     });
   };
@@ -239,20 +279,35 @@ export default function NoteEditorScreen() {
   const appendBlocks = useCallback(
     (blocks: Block[]) => {
       if (!document || !blocks.length) return;
+      history.recordNow(document);
+      const merged: Block[] = [];
+      for (const b of blocks) {
+        if (b.type === 'scripture') {
+          const label = b.label ?? '';
+          if (noteHasScriptureRef(document.blocks, label)) continue;
+          if (noteHasScriptureRef(merged, label)) continue;
+        }
+        merged.push(b);
+      }
+      if (!merged.length) return;
       onDocChange({
         ...document,
-        blocks: [...document.blocks, ...blocks],
+        blocks: [...document.blocks, ...merged],
       });
     },
     // onDocChange closes over document/title; intentional for live append.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [document]
+    [document, history]
   );
 
-  const restoreDocument = useCallback((doc: EditorDocument) => {
-    setDocument(doc);
-    scheduleSave({ title, speaker, content: doc });
-  }, [scheduleSave, title, speaker]);
+  const restoreDocument = useCallback(
+    (doc: EditorDocument) => {
+      if (document) history.recordNow(document);
+      setDocument(doc);
+      scheduleSave({ title, speaker, content: doc });
+    },
+    [scheduleSave, title, speaker, document, history]
+  );
 
   const closeNote = () => {
     setCurrentNoteId(null);
@@ -262,6 +317,7 @@ export default function NoteEditorScreen() {
   const applyTemplate = (templateId: SermonTemplateId) => {
     const tpl = getTemplate(templateId);
     if (!tpl || !document) return;
+    history.recordNow(document);
     const built = tpl.build();
     setDocument(built);
     scheduleSave({ title, speaker, content: built });
@@ -597,7 +653,14 @@ export default function NoteEditorScreen() {
         </View>
 
         <View style={{ paddingBottom: toolbarKeyboardLift }}>
-          <BlockToolbar onInsert={onInsert} blocks={document.blocks} />
+          <BlockToolbar
+            onInsert={onInsert}
+            onUndo={onUndo}
+            onRedo={onRedo}
+            canUndo={history.canUndo}
+            canRedo={history.canRedo}
+            blocks={document.blocks}
+          />
         </View>
       </View>
 

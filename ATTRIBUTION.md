@@ -6,7 +6,7 @@ This app bundles **read-only reference data** built at compile time. Nothing is 
 
 | Source | Use | License |
 |--------|-----|---------|
-| **Berean Standard Bible (BSB)** | Base English text | Public domain ([berean.bible](https://berean.bible/licensing.htm)) |
+| **Berean Standard Bible (BSB)** | Base English text | Public domain ([berean.bible/licensing](https://berean.bible/licensing.htm)). We gratefully acknowledge Bible Hub / the Berean Bible. |
 | **BSB Interlinear + Full Strong's USJ** | Original-language surface forms, glosses, Strong's IDs, word alignment | Public domain — packaged via [BSB-publishing/bsb2usfm](https://github.com/BSB-publishing/bsb2usfm) |
 | **World English Bible (WEB / WEBBE)** | Additional reading translations | Public domain |
 | **American Standard Version (ASV)** | Additional reading translation | Public domain |

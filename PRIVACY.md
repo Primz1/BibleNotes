@@ -1,66 +1,91 @@
 # Privacy Policy — Church Notes
 
-Church Notes is offline-first: your notes, folders, tags, scripture references,
-and audio recordings live on your device by default and work with zero
-network connection. This policy describes exactly what stays local, what's
-optional, and what a small set of third-party services (crash reporting,
-Bible/lexicon data) see.
+**Effective date:** August 5, 2026  
+**Contact:** hello@churchnotes.app
+
+## Summary
+
+Church Notes is offline-first. Your notes, sermon audio, transcripts, and Bible data live on your device in local storage (SQLite and app files). The app works fully without an account and without a network connection. We do not sell your data, show ads, or run advertising trackers.
 
 ## What stays on your device
 
-- **Notes, folders, tags, and scripture references** are stored in a local
-  SQLite database (`app.db`) on your device and are never uploaded anywhere.
-- **Sermon audio recordings and their transcripts** are stored as local files
-  and database rows on your device and never leave it.
-- **Transcription runs entirely on-device**, using Whisper (`whisper.rn`).
-  Recording, transcription, and scripture-reference extraction from the
-  transcript all work with no network connection. Extracted references are
-  suggestions you confirm before they're added to a note — nothing is
-  inserted automatically.
-- **Bible and lexicon text** (translations, Strong's numbers, cross-references)
-  is bundled with the app or downloaded once from a public GitHub release
-  (the Interlinear dataset) and read locally from then on — see
-  [ATTRIBUTION.md](ATTRIBUTION.md) for the full list of sources and licenses.
+By default, the following never leave your phone or tablet:
 
-## Sync
+- **Notes, folders, tags, speaker fields, favorites, and scripture references** stored in the local app database
+- **Sermon audio recordings and their transcripts** stored as local files and database rows
+- **Bundled Bible translations and Strong’s lexicon data** (and optional interlinear data after you download it once)
 
-Church Notes is **local only** — there is no account to create and no cloud
-sync. Settings → Sync says exactly this. Cloud sync was prototyped but is
-disabled for this release rather than shipped with a known gap (it could
-silently fail to bring a note over to a second device), and may return in a
-future version once that's fixed properly.
+You can use the full core product offline. Nothing in that default path is uploaded to our servers — we do not operate a user-content cloud for the current release.
 
-An on-device or bring-your-own-key cloud enrichment mode (for generating
-summaries or outlines from a transcript) is planned but **not yet
-implemented** — the options visible in Settings today are placeholders. When
-this ships, it will follow the same rule as everything else here: transcript
-text only, sent only when you explicitly enable it, never audio.
+## On-device transcription (Whisper)
 
-## Crash reporting (Sentry)
+Recording and transcription run on your device using Whisper (via whisper.rn). **In the default path, audio is processed locally and does not leave your device.** Scripture references suggested from a transcript are generated on-device; you confirm what is added to a note. This is intentional: sermon audio stays private unless you later opt into a separate cloud feature.
 
-Church Notes uses [Sentry](https://sentry.io) to catch crashes and errors in
-production builds so problems can be fixed. What's collected:
+## What may leave the device (opt-in or diagnostics only)
 
-- Stack traces, device/OS info, and app version, to diagnose what broke.
-- Session replay (a masked recording of on-screen activity around a crash) —
-  by default this **masks all text, images, and vector graphics**, so note
-  content, transcripts, and scripture text are not visible in replays.
-- Crash reports are scrubbed before they leave the device: only a small,
-  fixed set of diagnostic fields (like which screen or feature failed) are
-  attached to an error — note content, transcript text, and full request
-  bodies are stripped and never sent to Sentry.
-- Crash reporting only runs in production builds, not during local
-  development.
+Most users send nothing. The only cases where data can leave the device are listed below.
 
-## Third-party data sources
+### Crash reporting — Sentry
 
-Bundled Bible translations (WEB, WEBBE, BSB, ASV, KJV) and the Open
-Scriptures Strong's lexicons are all public-domain. No copyrighted
-translations or lexicons are bundled. Full source and license details are in
-[ATTRIBUTION.md](ATTRIBUTION.md).
+We use **Sentry** (Functional Software, Inc. / [sentry.io](https://sentry.io)) as a processor to diagnose crashes and errors in production builds.
 
-## Questions
+**What may be sent:** stack traces, device and OS information, app version, approximate technical metadata (which can include IP address as processed by Sentry), and limited diagnostic fields we whitelist (for example screen name or error code).
 
-This app does not collect analytics beyond the crash reporting described
-above, does not show ads, and does not sell or share data with third parties
-beyond the services named in this document.
+**What we scrub:** note bodies, transcript text, and similar free-form content are stripped from error extras and request payloads before send. We do not intentionally attach your sermon audio to crash reports. Session replay, when enabled, is configured to mask on-screen text and media so note and scripture content are not readable in replays.
+
+Crash reporting is for product reliability, not advertising.
+
+### Optional interlinear download
+
+If you choose to download the optional Greek/Hebrew interlinear pack, your device fetches a public data file (hosted as a release asset) over the network. That download is reference data only — not your notes or audio.
+
+### Cloud sync (not available in this release)
+
+Cloud sync (previously prototyped with PocketBase) is **disabled** for this release. There is no account to create and no sync of notes to a server. If we enable sync later, we will update this policy before that feature launches and will describe what is sent, to which host, and how to delete your account.
+
+### Cloud transcription & LLM enrichment (not required; not fully shipped)
+
+Settings may show placeholders for optional “cloud” enrichment (summaries/outlines) using your own API key. Those features are **not required** to use the app. If/when enabled: only transcript or note text you choose to send would leave the device — never audio in the described design — to the provider you configure (for example an OpenAI-compatible API). We will name the provider and retention implications in an updated policy before any default cloud path ships.
+
+## What we do not do
+
+- No ads in the app
+- No sale of personal information
+- No advertising identifiers or ad trackers
+- No analytics profiles for marketing
+- No requirement to create an account for core features
+
+## Children’s privacy
+
+Church Notes is a general-audience sermon and study tool. It is **not directed to children under 13**, and we do not knowingly collect personal information from children under 13. Do not use the app to create profiles for children under 13. Because the app can record audio, it is not offered in store “Kids” categories.
+
+## Your rights (access, export, delete)
+
+Because core data is on your device, you already control it:
+
+- **Export:** use in-app share/export (for example Markdown or PDF) for notes you want to copy out
+- **Delete:** delete notes or uninstall the app to remove local databases and recordings from that device
+- **Access:** open your notes in the app; we do not hold a separate cloud copy in this release
+
+**GDPR (EEA/UK and similar):** our legal bases for Sentry diagnostics are legitimate interests in keeping the app reliable, and for any future opt-in cloud features, your consent or contract as applicable. You may contact us about diagnostics.
+
+**California (CCPA/CPRA):** we do not sell or share personal information for cross-context behavioral advertising. Many indie apps fall under statutory thresholds; we still state clearly that we do not sell your data.
+
+## Microphone
+
+The app requests microphone access only to record sermon (or other) audio for transcription on your device. You can deny permission and still use notes and Bible features without recording.
+
+## Third-party processors (named)
+
+| Processor | When | What |
+|-----------|------|------|
+| **Sentry** | Production crash/error reporting | Diagnostics as described above (scrubbed) |
+| **Public release host** (e.g. GitHub Releases) | Only if you download optional interlinear data | Reference database file |
+| **PocketBase host** | Not in this release | Would sync notes if enabled later |
+| **Cloud LLM / transcription API** | Not required; placeholders only | Would be text you opt to send (never audio in the planned design) |
+
+Cross-border processing may occur when a processor (such as Sentry) operates infrastructure in multiple regions.
+
+## Contact
+
+**hello@churchnotes.app**

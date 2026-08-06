@@ -10,7 +10,10 @@ export const EDITOR_RATIO_DEFAULT = 0.55;
 /** Absolute min pane height (pt) — used with measured container height. */
 export const PANE_MIN_HEIGHT = 120;
 
-const UI_FILE = new File(Paths.document, 'settings-note-ui.json');
+/** Lazy: File(Paths.document, …) at module load crashes web SSR. */
+function uiFile(): File {
+  return new File(Paths.document, 'settings-note-ui.json');
+}
 
 type RatioByMode = Partial<Record<Exclude<NoteBottomPaneMode, 'none'>, number>>;
 
@@ -46,8 +49,9 @@ type StoredNoteUi = {
 
 async function readStored(): Promise<StoredNoteUi | null> {
   try {
-    if (!UI_FILE.exists) return null;
-    const raw = await UI_FILE.text();
+    const file = uiFile();
+    if (!file.exists) return null;
+    const raw = await file.text();
     return JSON.parse(raw) as StoredNoteUi;
   } catch {
     return null;
@@ -61,10 +65,11 @@ async function writeStored(state: {
   currentNoteId: string | null;
 }): Promise<void> {
   try {
-    if (!UI_FILE.exists) {
-      UI_FILE.create({ intermediates: true, overwrite: true });
+    const file = uiFile();
+    if (!file.exists) {
+      file.create({ intermediates: true, overwrite: true });
     }
-    UI_FILE.write(JSON.stringify(state));
+    file.write(JSON.stringify(state));
   } catch {
     // Persistence failure shouldn't block the UI.
   }

@@ -6,8 +6,11 @@ import type { ThemePreference } from '@/src/types/models';
 
 export type EnrichmentMode = 'off' | 'on-device' | 'cloud';
 
-/** Prefer file-system over AsyncStorage — no native rebuild required. */
-const THEME_FILE = new File(Paths.document, 'settings-theme.json');
+/** Prefer file-system over AsyncStorage — no native rebuild required.
+ * Lazy: constructing File(Paths.document, …) at module load crashes web SSR. */
+function themeFile(): File {
+  return new File(Paths.document, 'settings-theme.json');
+}
 
 function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'light' || value === 'dark' || value === 'auto';
@@ -27,8 +30,9 @@ type SettingsState = {
 
 async function readStoredTheme(): Promise<ThemePreference | null> {
   try {
-    if (!THEME_FILE.exists) return null;
-    const raw = await THEME_FILE.text();
+    const file = themeFile();
+    if (!file.exists) return null;
+    const raw = await file.text();
     const parsed = JSON.parse(raw) as { themePreference?: unknown };
     return isThemePreference(parsed.themePreference) ? parsed.themePreference : null;
   } catch {
@@ -38,10 +42,11 @@ async function readStoredTheme(): Promise<ThemePreference | null> {
 
 async function writeStoredTheme(themePreference: ThemePreference): Promise<void> {
   try {
-    if (!THEME_FILE.exists) {
-      THEME_FILE.create({ intermediates: true, overwrite: true });
+    const file = themeFile();
+    if (!file.exists) {
+      file.create({ intermediates: true, overwrite: true });
     }
-    THEME_FILE.write(JSON.stringify({ themePreference }));
+    file.write(JSON.stringify({ themePreference }));
   } catch {
     // Persistence failure shouldn't block the toggle.
   }

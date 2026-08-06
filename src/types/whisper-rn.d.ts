@@ -1,9 +1,11 @@
-declare module 'whisper.rn' {
+declare module 'whisper.rn/index' {
   export type TranscribeOptions = {
     language?: string;
     maxLen?: number;
     tokenTimestamps?: boolean;
     prompt?: string;
+    temperature?: number;
+    beamSize?: number;
     onProgress?: (progress: number) => void;
     onNewSegments?: (segments: unknown) => void;
   };
@@ -17,6 +19,10 @@ declare module 'whisper.rn' {
     id: number;
     transcribe: (
       filePath: string | number,
+      options?: TranscribeOptions
+    ) => { stop: () => void; promise: Promise<TranscribeResult> };
+    transcribeData: (
+      data: ArrayBuffer | string,
       options?: TranscribeOptions
     ) => { stop: () => void; promise: Promise<TranscribeResult> };
     release: () => Promise<void>;

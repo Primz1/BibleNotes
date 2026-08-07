@@ -55,6 +55,8 @@
   },
   "scripts": {
     "start": "node scripts/ensure-bible-db.mjs && expo start",
+    "start:go": "node scripts/ensure-bible-db.mjs && expo start --clear",
+    "start:tunnel": "node scripts/ensure-bible-db.mjs && expo start --tunnel --clear",
     "prestart": "node scripts/ensure-bible-db.mjs",
     "android": "expo run:android",
     "ios": "expo run:ios",

@@ -43,6 +43,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@expo/ngrok": "^4.1.3",
     "@react-native/jest-preset": "^0.86.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/jest": "^29.5.14",
@@ -53,7 +54,8 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
-    "start": "expo start",
+    "start": "node scripts/ensure-bible-db.mjs && expo start",
+    "prestart": "node scripts/ensure-bible-db.mjs",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",

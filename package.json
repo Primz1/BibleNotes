@@ -42,6 +42,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@playwright/cli": "^0.1.18",
     "@react-native/jest-preset": "^0.86.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/jest": "^29.5.14",
@@ -60,7 +61,8 @@
     "fetch:bible-sources": "node scripts/fetch-bible-sources.mjs",
     "fetch:bible-sources:eas": "node scripts/fetch-bible-sources.mjs --bible-only",
     "build:bible": "node scripts/build-bible-db.mjs",
-    "build:interlinear": "node scripts/build-interlinear.mjs"
+    "build:interlinear": "node scripts/build-interlinear.mjs",
+    "playwright-cli": "playwright-cli"
   },
   "private": true,
   "jest": {

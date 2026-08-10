@@ -22,10 +22,6 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
@@ -83,15 +79,12 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "4d4f9a58-ae67-45ca-8611-126a4ee14a32"
+        "projectId": "d88a6e0c-7688-4426-9acd-3e83a9aed97d"
       }
     },
     "owner": "paul990",
     "runtimeVersion": {
       "policy": "appVersion"
-    },
-    "updates": {
-      "url": "https://u.expo.dev/4d4f9a58-ae67-45ca-8611-126a4ee14a32"
     }
   }
 }

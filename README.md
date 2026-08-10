@@ -108,7 +108,8 @@ SHA-256. The generated databases are ignored by Git:
 | `npm run ios` | Build and run on iOS |
 | `npm run web` | Run the web target |
 | `npm run fetch:bible-sources` | Download and verify raw Bible/lexicon sources |
-| `npm run build:bible` | Build `assets/bible/bible.db` |
+| `npm run build:bible` | Build `assets/bible/bible.db` (then upload to the `bible-db-v1` release) |
+| `npm run fetch:bible-db` | Download the prebuilt `bible.db` (what CI does) |
 | `npm run build:interlinear` | Build `assets/bible/interlinear.db` |
 | `npm run check:contrast` | Headless WCAG contrast check for `src/theme/tokens.ts` |
 
@@ -116,9 +117,11 @@ SHA-256. The generated databases are ignored by Git:
 
 Generated `.db` files are never committed to normal Git history.
 
-- `bible.db` (~87 MB) is bundled with the app. EAS fetches the pinned Bible
-  sources before dependency installation and generates/validates it after
-  dependencies are installed.
+- `bible.db` (~83 MB) is bundled with the app, but is **not** built during
+  CI. Building it parses five translations and builds FTS indexes — fine
+  once locally, but it added 15+ minutes to every EAS build. Instead build
+  it once (`npm run build:bible`) and upload it to a GitHub release tagged
+  `bible-db-v1`; the `eas-build-post-install` hook downloads it.
 - `interlinear.db` (~90 MB) is **not** bundled. After running
   `build:interlinear`, upload it as an asset on a GitHub release tagged to
   match `INTERLINEAR_DB_RELEASE_URL` in

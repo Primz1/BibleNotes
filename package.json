@@ -62,8 +62,8 @@
     "test": "jest",
     "fetch:bible-sources": "node scripts/fetch-bible-sources.mjs",
     "fetch:bible-sources:eas": "node scripts/fetch-bible-sources.mjs --bible-only",
-    "eas-build-pre-install": "node scripts/fetch-bible-sources.mjs --bible-only",
-    "eas-build-post-install": "node scripts/build-bible-db.mjs",
+    "eas-build-post-install": "node scripts/fetch-bible-db.mjs",
+    "fetch:bible-db": "node scripts/fetch-bible-db.mjs",
     "build:bible": "node scripts/build-bible-db.mjs",
     "build:interlinear": "node scripts/build-interlinear.mjs",
     "check:contrast": "node scripts/check-contrast.mjs"

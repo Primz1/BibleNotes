@@ -326,27 +326,26 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      {__DEV__ ? (
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-            Developer
-          </Text>
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-            <Pressable
-              onPress={() => {
-                Sentry.logger.info('User triggered test error', {
-                  action: 'test_error_button_click',
-                });
-                Sentry.metrics.count('test_counter', 1);
-                throw new Error('This is your first error!');
-              }}>
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-                Break the world (Sentry test)
-              </Text>
-            </Pressable>
-          </View>
+      <View style={styles.section}>
+        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
+          Developer
+        </Text>
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+          <Pressable
+            onPress={() => {
+              const err = new Error('Church Notes Sentry test from Settings');
+              Sentry.captureException(err);
+              Alert.alert(
+                'Test error sent',
+                'Check Sentry → Issues in about a minute. If nothing appears, this build has no DSN.'
+              );
+            }}>
+            <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
+              Send test error to Sentry
+            </Text>
+          </Pressable>
         </View>
-      ) : null}
+      </View>
       </ScrollView>
     </SafeAreaView>
   );

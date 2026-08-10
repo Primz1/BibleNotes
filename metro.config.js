@@ -12,4 +12,17 @@ config.resolver.extraNodeModules = {
   buffer: require.resolve('buffer/'),
 };
 
+// Ephemeral Gradle outputs under node_modules crash Metro's Windows watcher (ENOENT on watch).
+const gradleBuildBlock = /node_modules[\\/].*[\\/]android[\\/](?:build|\.cxx)[\\/].*/;
+const prevBlock = config.resolver.blockList;
+if (Array.isArray(prevBlock)) {
+  config.resolver.blockList = [...prevBlock, gradleBuildBlock];
+} else if (prevBlock instanceof RegExp) {
+  config.resolver.blockList = [prevBlock, gradleBuildBlock];
+} else if (typeof prevBlock === 'function') {
+  config.resolver.blockList = [prevBlock, gradleBuildBlock];
+} else {
+  config.resolver.blockList = gradleBuildBlock;
+}
+
 module.exports = config;

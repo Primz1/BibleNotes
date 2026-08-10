@@ -1,6 +1,6 @@
 {
   "cli": {
-    "version": ">= 16.0.0",
+    "version": ">= 5.9.0",
     "appVersionSource": "remote"
   },
   "build": {
@@ -10,17 +10,32 @@
       "android": {
         "buildType": "apk"
       },
+      "ios": {
+        "simulator": true
+      },
       "env": {
         "EXPO_PUBLIC_SENTRY_DSN": "https://ba65b7c7060201bd8bae090294d4e568@o4511821463021312.ingest.us.sentry.io/4511831552819200"
       }
     },
     "preview": {
       "distribution": "internal",
+      "channel": "preview",
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "simulator": true
+      },
       "env": {
         "EXPO_PUBLIC_SENTRY_DSN": "https://ba65b7c7060201bd8bae090294d4e568@o4511821463021312.ingest.us.sentry.io/4511831552819200"
       }
     },
     "production": {
+      "autoIncrement": true,
+      "channel": "production",
+      "android": {
+        "buildType": "app-bundle"
+      },
       "env": {
         "EXPO_PUBLIC_SENTRY_DSN": "https://ba65b7c7060201bd8bae090294d4e568@o4511821463021312.ingest.us.sentry.io/4511831552819200"
       }

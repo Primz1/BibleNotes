@@ -87,3 +87,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Python bytecode from the icon-generation scripts
+__pycache__/
+*.pyc

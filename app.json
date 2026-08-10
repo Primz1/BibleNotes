@@ -77,10 +77,7 @@
       "typedRoutes": true
     },
     "extra": {
-      "router": {},
-      "eas": {
-        "projectId": "4d4f9a58-ae67-45ca-8611-126a4ee14a32"
-      }
+      "router": {}
     },
     "owner": "paul990"
   }

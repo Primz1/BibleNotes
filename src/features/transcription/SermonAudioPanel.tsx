@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   createAudioPlayer,
   setAudioModeAsync,
   type AudioPlayer,
 } from 'expo-audio';
 import * as Sentry from '@sentry/react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { getAppDb } from '@/src/database';
@@ -39,7 +40,7 @@ import {
   type TranscribeProgress,
 } from '@/src/features/transcription/whisper';
 import { useSettingsStore } from '@/src/features/settings/store';
-import type { EditorDocument } from '@/src/types/blocks';
+import type { EditorDocument, ParagraphBlock } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
 import { documentToPlainText } from '@/src/utils/plainText';
 import { userFacingError } from '@/src/utils/userFacingError';
@@ -56,7 +57,23 @@ type Sheet =
   | { kind: 'notice'; title: string; message: string }
   | { kind: 'menu'; att: Attachment }
   | { kind: 'delete'; att: Attachment }
+  | { kind: 'transcript'; att: Attachment }
   | null;
+
+/** Split transcript into paragraph blocks (blank-line aware). */
+function transcriptToParagraphBlocks(text: string): ParagraphBlock[] {
+  const chunks = text
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/\n/g, ' ').trim())
+    .filter(Boolean);
+  const parts = chunks.length > 0 ? chunks : [text.trim()].filter(Boolean);
+  return parts.map((t) => ({
+    id: createBlockId(),
+    type: 'paragraph' as const,
+    text: t,
+  }));
+}
 
 function formatDuration(ms: number | null | undefined): string {
   if (!ms || ms < 0) return '';
@@ -71,7 +88,8 @@ function playbackUri(localPath: string): string {
 }
 
 export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const translation = useBibleStore((s) => s.translation);
   const whisperModel = useSettingsStore((s) => s.whisperModel);
 
@@ -255,14 +273,17 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
 
       const db = await getAppDb();
       await updateAttachmentTranscript(db, attachmentId, text);
-      // Transcript stays on the attachment — do not append into the note body.
+      // Keep on attachment; user reviews full text and can Add to note from the sheet.
       await rebuildNotePlainText(db, noteId, documentToPlainText(documentRef.current));
 
       const bibleDb = await getBibleDb();
       const refs = await extractScriptureFromTranscript(bibleDb, text, translation);
       setDetected(refs);
       await reload();
-      // No enrichment / success chatter sheets — attachment preview + verse strip are enough
+      const updated = (await listAttachmentsForNote(db, noteId)).find((a) => a.id === attachmentId);
+      if (updated?.transcript) {
+        setSheet({ kind: 'transcript', att: updated });
+      }
     } catch (e) {
       if (__DEV__) console.error(e);
       Sentry.captureException(e);
@@ -288,8 +309,21 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
     setDetected(refs);
   };
 
+  const addTranscriptToNote = useCallback(
+    (att: Attachment) => {
+      if (!att.transcript?.trim()) return;
+      appendBlocks(transcriptToParagraphBlocks(att.transcript));
+    },
+    [appendBlocks]
+  );
+
   const openMenu = (att: Attachment) => {
     setSheet({ kind: 'menu', att });
+  };
+
+  const openTranscript = (att: Attachment) => {
+    if (!att.transcript) return;
+    setSheet({ kind: 'transcript', att });
   };
 
   const primaryTap = (att: Attachment) => {
@@ -307,7 +341,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       void runTranscribe(att.id, att.localPath);
       return;
     }
-    void findVerses(att);
+    openTranscript(att);
   };
 
   const menuActionsFor = (att: Attachment): ActionSheetItem[] => {
@@ -336,6 +370,14 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         onPress: () => void runTranscribe(att.id, att.localPath),
       });
       if (att.transcript) {
+        actions.push({
+          label: 'View transcript',
+          onPress: () => openTranscript(att),
+        });
+        actions.push({
+          label: 'Add transcript to note',
+          onPress: () => addTranscriptToNote(att),
+        });
         actions.push({
           label: 'Find verses',
           onPress: () => void findVerses(att),
@@ -375,6 +417,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
 
   const menuAtt = sheet?.kind === 'menu' ? sheet.att : null;
   const deleteAtt = sheet?.kind === 'delete' ? sheet.att : null;
+  const transcriptAtt = sheet?.kind === 'transcript' ? sheet.att : null;
 
   return (
     <View style={styles.wrap}>
@@ -434,7 +477,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
                   : isBusy
                     ? 'Working…'
                     : att.transcript
-                      ? 'Find verses'
+                      ? 'View'
                       : 'Transcribe'}
             </Text>
           </Pressable>
@@ -484,6 +527,103 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         message={sheet?.kind === 'notice' ? sheet.message : undefined}
         actions={[{ label: 'Dismiss', onPress: () => {} }]}
       />
+
+      <Modal
+        visible={sheet?.kind === 'transcript'}
+        transparent
+        animationType="fade"
+        onRequestClose={closeSheet}>
+        <View style={styles.transcriptRoot}>
+          <Pressable
+            style={[
+              styles.transcriptScrim,
+              { backgroundColor: isDark ? 'rgba(0,0,0,0.45)' : 'rgba(26,22,19,0.22)' },
+            ]}
+            onPress={closeSheet}
+            accessibilityLabel="Dismiss"
+          />
+          <View
+            style={[
+              styles.transcriptSheet,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.line,
+                paddingBottom: Math.max(insets.bottom, 16) + space[3],
+              },
+            ]}>
+            <View style={[styles.transcriptHandle, { backgroundColor: colors.line }]} />
+            <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 17 }}>
+              Transcript
+            </Text>
+            <ScrollView
+              style={styles.transcriptScroll}
+              contentContainerStyle={{ paddingVertical: space[3] }}
+              showsVerticalScrollIndicator>
+              <Text
+                style={{
+                  color: colors.ink,
+                  fontFamily: fonts.reading,
+                  fontSize: 16,
+                  lineHeight: 24,
+                }}
+                selectable>
+                {transcriptAtt?.transcript?.trim() || 'No transcript.'}
+              </Text>
+            </ScrollView>
+            <View style={styles.transcriptActions}>
+              <Pressable
+                onPress={() => {
+                  if (!transcriptAtt) return;
+                  addTranscriptToNote(transcriptAtt);
+                  closeSheet();
+                }}
+                style={({ pressed }) => [
+                  styles.transcriptBtn,
+                  {
+                    backgroundColor: colors.accent,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+                accessibilityRole="button">
+                <Text style={{ color: '#F9F7F3', fontFamily: fonts.uiMedium, fontSize: 15 }}>
+                  Add to note
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  if (!transcriptAtt) return;
+                  const att = transcriptAtt;
+                  closeSheet();
+                  requestAnimationFrame(() => void findVerses(att));
+                }}
+                style={({ pressed }) => [
+                  styles.transcriptBtnSecondary,
+                  {
+                    borderColor: colors.line,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+                accessibilityRole="button">
+                <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium, fontSize: 15 }}>
+                  Find verses
+                </Text>
+              </Pressable>
+              <Pressable onPress={closeSheet} hitSlop={8} accessibilityRole="button">
+                <Text
+                  style={{
+                    color: colors.inkMuted,
+                    fontFamily: fonts.uiMedium,
+                    fontSize: 14,
+                    textAlign: 'center',
+                    paddingVertical: space[2],
+                  }}>
+                  Close
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -496,5 +636,48 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: space[5],
     paddingVertical: 8,
+  },
+  transcriptRoot: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  transcriptScrim: {
+    ...StyleSheet.absoluteFill,
+  },
+  transcriptSheet: {
+    maxHeight: '78%',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: space[5],
+    paddingTop: space[2],
+  },
+  transcriptHandle: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    marginBottom: space[3],
+  },
+  transcriptScroll: {
+    flexGrow: 0,
+    maxHeight: 360,
+  },
+  transcriptActions: {
+    gap: space[2],
+    marginTop: space[2],
+  },
+  transcriptBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    borderRadius: 10,
+  },
+  transcriptBtnSecondary: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

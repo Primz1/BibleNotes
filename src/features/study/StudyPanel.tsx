@@ -9,7 +9,11 @@ import {
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { Check, Search as SearchIcon, X } from 'lucide-react-native';
 
-import { InkSpinner } from '@/src/components/InkSpinner';
+import * as Sentry from '@sentry/react-native';
+
+import { EmptyState } from '@/src/components/EmptyState';
+import { VerseListSkeleton } from '@/src/components/Skeleton';
+import { userFacingError } from '@/src/utils/userFacingError';
 import { getBibleDb } from '@/src/database/bible';
 import type { StrongsEntry } from '@/src/database/bible/queries';
 import { getStrongs } from '@/src/database/bible/queries';
@@ -100,6 +104,7 @@ export function StudyPanel({
   const [query, setQuery] = useState(initialQuery ?? initialStrongs ?? '');
   const [mode, setMode] = useState<StudyMode>('idle');
   const [loading, setLoading] = useState(false);
+  const [studyError, setStudyError] = useState<string | null>(null);
   const [verses, setVerses] = useState<StudyVerse[]>([]);
   const [bridge, setBridge] = useState<BridgeHit[]>([]);
   const [entry, setEntry] = useState<StrongsEntry | null>(null);
@@ -139,6 +144,7 @@ export function StudyPanel({
     }
 
     setLoading(true);
+    setStudyError(null);
     try {
       const db = await getBibleDb();
 
@@ -183,6 +189,14 @@ export function StudyPanel({
       setBridge(bridgeHits);
       setOccurrenceCount(rows.length);
       setEnglishTerm(q.split(/\s+/)[0] ?? q);
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      Sentry.captureException(e);
+      setVerses([]);
+      setBridge([]);
+      setEntry(null);
+      setOccurrenceCount(0);
+      setStudyError(userFacingError(e, 'Couldn’t finish that word study.'));
     } finally {
       setLoading(false);
     }
@@ -469,9 +483,14 @@ export function StudyPanel({
         </Text>
       ) : null}
 
-      {loading && !verses.length ? (
-        <View style={styles.center}>
-          <InkSpinner color={colors.inkMuted} />
+      {studyError ? (
+        <Pressable onPress={() => void runStudy(query)}>
+          <EmptyState title="Study didn’t finish" body={`${studyError} Tap to try again.`} />
+        </Pressable>
+      ) : loading && !verses.length ? (
+        // Verse-shaped so results settle in place rather than replacing a spinner.
+        <View style={styles.skeletonPad}>
+          <VerseListSkeleton rows={4} />
         </View>
       ) : (
         <FlashList
@@ -623,4 +642,5 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  skeletonPad: { paddingHorizontal: space[5], paddingTop: space[2] },
 });

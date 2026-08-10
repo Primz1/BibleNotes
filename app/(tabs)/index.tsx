@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { EmptyState } from '@/src/components/EmptyState';
 import { Fab } from '@/src/components/Fab';
 import { FolderPills } from '@/src/components/FolderPills';
-import { InkSpinner } from '@/src/components/InkSpinner';
+import { NotesListSkeleton } from '@/src/components/Skeleton';
 import { ThemeToggle } from '@/src/components/ThemeToggle';
 import { useFoldersStore } from '@/src/features/folders/store';
 import { NoteListItem } from '@/src/features/notes/NoteListItem';
@@ -126,9 +126,7 @@ export default function NotesHomeScreen() {
         renderItem={({ item }) => <NoteListItem note={item} />}
         ListEmptyComponent={
           loading ? (
-            <View style={styles.loading}>
-              <InkSpinner size={28} color={colors.inkMuted} />
-            </View>
+            <NotesListSkeleton rows={6} />
           ) : error ? (
             <Pressable onPress={() => void loadNotes()}>
               <EmptyState title="Something went wrong" body={`${error} Tap to try again.`} />
@@ -174,11 +172,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[5],
     paddingBottom: 100,
     flexGrow: 1,
-  },
-  loading: {
-    flexGrow: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 80,
   },
 });

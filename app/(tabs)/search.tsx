@@ -10,7 +10,11 @@ import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { Search as SearchIcon, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Sentry from '@sentry/react-native';
 
+import { EmptyState } from '@/src/components/EmptyState';
+import { NotesListSkeleton, VerseListSkeleton } from '@/src/components/Skeleton';
+import { userFacingError } from '@/src/utils/userFacingError';
 import { getAppDb } from '@/src/database';
 import { searchAll, type NoteSearchHit, type TagSearchHit } from '@/src/database/app/search';
 import { getBibleDb } from '@/src/database/bible';
@@ -53,6 +57,9 @@ export default function SearchScreen() {
   const [tags, setTags] = useState<TagSearchHit[]>([]);
   const [verses, setVerses] = useState<VerseRow[]>([]);
   const [refVerses, setRefVerses] = useState<VerseRow[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     if (useStudyLaunchStore.getState().consumeOpenSearchStudy()) {
@@ -89,10 +96,18 @@ export default function SearchScreen() {
           setTags([]);
           setVerses([]);
           setRefVerses([]);
+          setSearching(false);
+          setSearchError(null);
         }
         return;
       }
 
+      if (!cancelled) {
+        setSearching(true);
+        setSearchError(null);
+      }
+
+      try {
       const bible = await getBibleDb();
 
       if (parsedRef && mode === 'bible') {
@@ -129,12 +144,25 @@ export default function SearchScreen() {
         setTags([]);
         setVerses(verseHits);
       }
+      } catch (e) {
+        if (__DEV__) console.error(e);
+        Sentry.captureException(e);
+        if (!cancelled) {
+          setNotes([]);
+          setTags([]);
+          setVerses([]);
+          setRefVerses([]);
+          setSearchError(userFacingError(e, 'Couldn’t run that search.'));
+        }
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
     }, 90);
     return () => {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, translation, parsedRef, mode, bookHits.length]);
+  }, [query, translation, parsedRef, mode, bookHits.length, retryTick]);
 
   const empty =
     mode !== 'study' &&
@@ -386,20 +414,34 @@ export default function SearchScreen() {
             </View>
           ) : null}
 
-          {empty ? (
+          {empty && !searching && !searchError ? (
             <Text style={[styles.idle, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
               Nothing matched &apos;{query.trim()}&apos; — try fewer letters or a book abbr.
             </Text>
           ) : null}
 
-          <FlashList
-            data={data}
-            keyExtractor={(item) => (item.kind === 'verse' ? item.listId : item.id)}
-            getItemType={(item) => item.kind}
-            contentContainerStyle={styles.list}
-            keyboardShouldPersistTaps="handled"
-            renderItem={renderRow}
-          />
+          {searchError ? (
+            <Pressable onPress={() => setRetryTick((t) => t + 1)}>
+              <EmptyState
+                title="Search didn’t finish"
+                body={`${searchError} Tap to try again.`}
+              />
+            </Pressable>
+          ) : searching && data.length === 0 ? (
+            // Shaped like the results that are coming, so nothing jumps when they land.
+            <View style={styles.list}>
+              {mode === 'notes' ? <NotesListSkeleton rows={5} /> : <VerseListSkeleton rows={4} />}
+            </View>
+          ) : (
+            <FlashList
+              data={data}
+              keyExtractor={(item) => (item.kind === 'verse' ? item.listId : item.id)}
+              getItemType={(item) => item.kind}
+              contentContainerStyle={styles.list}
+              keyboardShouldPersistTaps="handled"
+              renderItem={renderRow}
+            />
+          )}
         </>
       )}
     </SafeAreaView>

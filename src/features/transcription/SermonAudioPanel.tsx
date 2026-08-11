@@ -22,6 +22,7 @@ import { getBibleDb } from '@/src/database/bible';
 import { useBibleStore } from '@/src/features/bible/store';
 import { AudioRecorder } from '@/src/features/notes/AudioRecorder';
 import { DetectedReferencesStrip } from '@/src/features/transcription/DetectedReferencesStrip';
+import { TranscriptSheet } from '@/src/features/transcription/TranscriptSheet';
 import { TranscriptionProgressBar } from '@/src/features/transcription/TranscriptionProgress';
 import {
   extractScriptureFromTranscript,
@@ -87,6 +88,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [transcriptAtt, setTranscriptAtt] = useState<Attachment | null>(null);
 
   const showNotice = useCallback((title: string, message: string) => {
     setSheet({ kind: 'notice', title, message });
@@ -307,7 +309,15 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       void runTranscribe(att.id, att.localPath);
       return;
     }
-    void findVerses(att);
+    // Transcribed already — open the full text so it can be read and used.
+    setTranscriptAtt(att);
+  };
+
+  /** Whole transcript or the picked lines, added as a paragraph. */
+  const insertTranscriptText = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    appendBlocks([{ id: createBlockId(), type: 'paragraph', text: trimmed }]);
   };
 
   const menuActionsFor = (att: Attachment): ActionSheetItem[] => {
@@ -336,6 +346,10 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         onPress: () => void runTranscribe(att.id, att.localPath),
       });
       if (att.transcript) {
+        actions.push({
+          label: 'Read full transcript',
+          onPress: () => setTranscriptAtt(att),
+        });
         actions.push({
           label: 'Find verses',
           onPress: () => void findVerses(att),
@@ -434,7 +448,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
                   : isBusy
                     ? 'Working…'
                     : att.transcript
-                      ? 'Find verses'
+                      ? 'Read'
                       : 'Transcribe'}
             </Text>
           </Pressable>
@@ -477,6 +491,13 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
             : []
         }
       />
+      <TranscriptSheet
+        visible={transcriptAtt !== null}
+        transcript={transcriptAtt?.transcript ?? ''}
+        onClose={() => setTranscriptAtt(null)}
+        onInsert={insertTranscriptText}
+      />
+
       <ActionSheet
         visible={sheet?.kind === 'notice'}
         onClose={closeSheet}

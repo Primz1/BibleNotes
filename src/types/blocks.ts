@@ -1,8 +1,12 @@
+export type HeadingLevel = 1 | 2 | 3;
+
 export type HeadingBlock = {
   id: string;
   type: 'heading';
-  level: 1 | 2 | 3;
+  level: HeadingLevel;
   text: string;
+  /** Rule under the heading — long-press H to toggle. */
+  underline?: boolean;
 };
 
 export type ParagraphBlock = {

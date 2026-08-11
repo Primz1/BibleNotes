@@ -69,9 +69,14 @@ export function documentToHtml(title: string, doc: EditorDocument): string {
   const walk = (blocks: Block[]) => {
     for (const b of blocks) {
       switch (b.type) {
-        case 'heading':
-          mdish.push(`<h${b.level}>${escapeHtml(b.text)}</h${b.level}>`);
+        case 'heading': {
+          // Markdown has no underline, but PDF/HTML can carry it.
+          const rule = b.underline
+            ? ' style="border-bottom:2px solid #E7E2D9;padding-bottom:4px"'
+            : '';
+          mdish.push(`<h${b.level}${rule}>${escapeHtml(b.text)}</h${b.level}>`);
           break;
+        }
         case 'paragraph':
           mdish.push(`<p style="font-family: Georgia, serif; line-height:1.65">${escapeHtml(b.text)}</p>`);
           break;

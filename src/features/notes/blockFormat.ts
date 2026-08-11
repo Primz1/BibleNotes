@@ -2,6 +2,7 @@ import type { Block } from '@/src/types/blocks';
 import type { BlockInsertType, FormatOptions } from '@/src/features/notes/BlockToolbar';
 import { DEFAULT_SCRIPTURE_LABEL } from '@/src/features/notes/blockInsertGuard';
 import { bulletBlockFields, getBulletListStyle } from '@/src/features/notes/bulletListStyle';
+import { headingBlockFields } from '@/src/features/notes/headingStyle';
 import { parseReference } from '@/src/utils/parseReference';
 
 function getBlockText(block: Block): string {
@@ -52,13 +53,18 @@ export function convertBlockToType(
 ): Block {
   const text = getBlockText(block);
   switch (kind) {
-    case 'heading':
+    case 'heading': {
+      // An explicit pick wins; otherwise keep whatever the block already had.
+      const level = opts?.headingLevel ?? (block.type === 'heading' ? block.level : 2);
+      const underline =
+        opts?.underline ?? (block.type === 'heading' ? block.underline : undefined);
       return {
         id: block.id,
         type: 'heading',
-        level: block.type === 'heading' ? block.level : 2,
         text,
+        ...headingBlockFields(level, underline),
       };
+    }
     case 'bullet': {
       const listStyle =
         opts?.listStyle ??
@@ -141,7 +147,7 @@ export function endsSentence(text: string): boolean {
 export function createSameType(block: Block, id: string, text = ''): Block | null {
   switch (block.type) {
     case 'heading':
-      return { id, type: 'heading', level: block.level, text };
+      return { id, type: 'heading', text, ...headingBlockFields(block.level, block.underline) };
     case 'bullet':
       return {
         id,

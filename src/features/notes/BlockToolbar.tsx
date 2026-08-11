@@ -6,6 +6,7 @@ import {
   Link2,
   List,
   Redo2,
+  Underline,
   Undo2,
 } from 'lucide-react-native';
 import Animated, {
@@ -17,10 +18,11 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import type { Block, BulletListStyle } from '@/src/types/blocks';
+import type { Block, BulletListStyle, HeadingLevel } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space } from '@/src/theme/tokens';
 import { BULLET_LIST_STYLES } from './bulletListStyle';
+import { HEADING_LEVELS } from './headingStyle';
 
 export type BlockInsertType =
   | 'heading'
@@ -32,6 +34,9 @@ export type BlockInsertType =
 
 export type FormatOptions = {
   listStyle?: BulletListStyle;
+  headingLevel?: HeadingLevel;
+  /** Present = set explicitly; absent = leave the block's current value. */
+  underline?: boolean;
 };
 
 type Props = {
@@ -57,24 +62,33 @@ export function BlockToolbar({
 }: Props) {
   const { colors } = useTheme();
   const iconColor = colors.inkMuted;
-  const [listMode, setListMode] = useState(false);
+  // One submenu layer hosts either row — a third animated layer would just be
+  // more state saying the same thing.
+  const [subMenu, setSubMenu] = useState<null | 'list' | 'heading'>(null);
+  const [headingUnderline, setHeadingUnderline] = useState(false);
   const bulletLongPressRef = useRef(false);
+  const headingLongPressRef = useRef(false);
   const progress = useSharedValue(0);
+  const subOpen = subMenu !== null;
 
-  const openListStyles = () => {
-    setListMode(true);
+  const openSubMenu = (which: 'list' | 'heading') => {
+    setSubMenu(which);
     progress.value = withTiming(1, { duration: SLIDE_MS, easing: slideEasing });
   };
 
-  const closeListStyles = () => {
+  const closeSubMenu = () => {
     progress.value = withTiming(0, { duration: SLIDE_MS, easing: slideEasing });
-    setListMode(false);
+    setSubMenu(null);
   };
 
   const pickListStyle = (style: BulletListStyle) => {
     onInsert('bullet', { listStyle: style });
-    progress.value = withTiming(0, { duration: SLIDE_MS, easing: slideEasing });
-    setListMode(false);
+    closeSubMenu();
+  };
+
+  const pickHeading = (level: HeadingLevel) => {
+    onInsert('heading', { headingLevel: level, underline: headingUnderline });
+    closeSubMenu();
   };
 
   const mainRowStyle = useAnimatedStyle(() => ({
@@ -128,12 +142,12 @@ export function BlockToolbar({
       style={[styles.bar, { borderTopColor: colors.line, backgroundColor: colors.surface }]}
       accessibilityActions={[{ name: 'escape', label: 'Back to format tools' }]}
       onAccessibilityAction={(e) => {
-        if (e.nativeEvent.actionName === 'escape' && listMode) closeListStyles();
+        if (e.nativeEvent.actionName === 'escape' && subOpen) closeSubMenu();
       }}>
       <View style={styles.viewport}>
         <Animated.View
           style={[styles.row, styles.rowLayer, mainRowStyle]}
-          pointerEvents={listMode ? 'none' : 'box-none'}>
+          pointerEvents={subOpen ? 'none' : 'box-none'}>
           {formatItems.map((item) => {
             if (item.key === 'bullet') {
               return (
@@ -148,12 +162,35 @@ export function BlockToolbar({
                   }}
                   onLongPress={() => {
                     bulletLongPressRef.current = true;
-                    openListStyles();
+                    openSubMenu('list');
                   }}
                   delayLongPress={280}
                   hitSlop={8}
                   style={styles.btn}
                   accessibilityLabel="Format as bullet list. Long-press for list styles.">
+                  {item.node}
+                </Pressable>
+              );
+            }
+            if (item.key === 'heading') {
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => {
+                    if (headingLongPressRef.current) {
+                      headingLongPressRef.current = false;
+                      return;
+                    }
+                    onInsert('heading');
+                  }}
+                  onLongPress={() => {
+                    headingLongPressRef.current = true;
+                    openSubMenu('heading');
+                  }}
+                  delayLongPress={280}
+                  hitSlop={8}
+                  style={styles.btn}
+                  accessibilityLabel="Format as heading. Long-press for sizes and underline.">
                   {item.node}
                 </Pressable>
               );
@@ -199,33 +236,82 @@ export function BlockToolbar({
 
         <Animated.View
           style={[styles.row, styles.rowLayer, styles.listLayer, listRowStyle]}
-          pointerEvents={listMode ? 'box-none' : 'none'}>
+          pointerEvents={subOpen ? 'box-none' : 'none'}>
           <Pressable
-            onPress={closeListStyles}
+            onPress={closeSubMenu}
             hitSlop={8}
             style={styles.btn}
             accessibilityLabel="Back to format tools">
             <ChevronLeft size={20} color={iconColor} strokeWidth={1.75} />
           </Pressable>
-          {BULLET_LIST_STYLES.map((style) => (
-            <Pressable
-              key={style.id}
-              onPress={() => pickListStyle(style.id)}
-              hitSlop={8}
-              style={styles.btn}
-              accessibilityLabel={style.label}>
-              <Text
-                style={{
-                  color: colors.ink,
-                  fontFamily: fonts.uiSemiBold,
-                  fontSize: style.id === 'disc' ? 18 : 15,
-                  minWidth: 22,
-                  textAlign: 'center',
-                }}>
-                {style.preview}
-              </Text>
-            </Pressable>
-          ))}
+
+          {subMenu === 'list'
+            ? BULLET_LIST_STYLES.map((style) => (
+                <Pressable
+                  key={style.id}
+                  onPress={() => pickListStyle(style.id)}
+                  hitSlop={8}
+                  style={styles.btn}
+                  accessibilityLabel={style.label}>
+                  <Text
+                    style={{
+                      color: colors.ink,
+                      fontFamily: fonts.uiSemiBold,
+                      fontSize: style.id === 'disc' ? 18 : 15,
+                      minWidth: 22,
+                      textAlign: 'center',
+                    }}>
+                    {style.preview}
+                  </Text>
+                </Pressable>
+              ))
+            : null}
+
+          {subMenu === 'heading' ? (
+            <>
+              {HEADING_LEVELS.map((h) => (
+                <Pressable
+                  key={h.level}
+                  onPress={() => pickHeading(h.level)}
+                  hitSlop={8}
+                  style={styles.btn}
+                  accessibilityLabel={`${h.label}${headingUnderline ? ', underlined' : ''}`}>
+                  <Text
+                    style={{
+                      color: colors.ink,
+                      fontFamily: fonts.uiSemiBold,
+                      // Sizes hint at the result without breaking the row height.
+                      fontSize: h.level === 1 ? 17 : h.level === 2 ? 15 : 13,
+                      minWidth: 24,
+                      textAlign: 'center',
+                      textDecorationLine: headingUnderline ? 'underline' : 'none',
+                    }}>
+                    {h.preview}
+                  </Text>
+                </Pressable>
+              ))}
+              {/* Sticky toggle: choose underline, then pick a size. */}
+              <Pressable
+                onPress={() => setHeadingUnderline((u) => !u)}
+                hitSlop={8}
+                style={[
+                  styles.btn,
+                  headingUnderline && {
+                    backgroundColor: colors.surfaceSunken,
+                    borderRadius: 8,
+                  },
+                ]}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: headingUnderline }}
+                accessibilityLabel="Underline heading">
+                <Underline
+                  size={18}
+                  color={headingUnderline ? colors.ink : iconColor}
+                  strokeWidth={headingUnderline ? 2.2 : 1.75}
+                />
+              </Pressable>
+            </>
+          ) : null}
         </Animated.View>
       </View>
     </View>

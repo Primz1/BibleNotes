@@ -37,6 +37,7 @@ import {
   consecutiveBulletIndex,
   getBulletListStyle,
 } from './bulletListStyle';
+import { headingBlockFields, headingTypeScale, getHeadingLevel } from './headingStyle';
 import { noteHasScriptureRef } from './scriptureRefs';
 
 type Props = {
@@ -276,7 +277,7 @@ function createBlock(kind: BlockInsertType, opts?: FormatOptions): Block {
   const id = createBlockId();
   switch (kind) {
     case 'heading':
-      return { id, type: 'heading', level: 2, text: '' };
+      return { id, type: 'heading', text: '', ...headingBlockFields(opts?.headingLevel, opts?.underline) };
     case 'bullet':
       return { id, type: 'bullet', text: '', ...bulletBlockFields(opts?.listStyle) };
     case 'checklist':
@@ -1204,8 +1205,16 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
               fontFamily: isHeading ? fonts.uiSemiBold : fonts.reading,
               marginTop: isHeading ? space[4] : space[2],
             },
+            isHeading && block.type === 'heading'
+              ? headingTypeScale(getHeadingLevel(block))
+              : null,
           ]}
         />
+        {/* A drawn rule, not textDecorationLine: an underline on a multiline
+            input would break per wrapped line instead of ruling the heading. */}
+        {isHeading && block.type === 'heading' && block.underline ? (
+          <View style={[styles.headingRule, { backgroundColor: colors.line }]} />
+        ) : null}
         {suggestion?.blockId === block.id ? (
           <Pressable
             onPress={() => convertToScripture(block.id, suggestion.label)}
@@ -1253,6 +1262,12 @@ const styles = StyleSheet.create({
   readingInput: {
     ...typeScale.reading,
     padding: 0,
+  },
+  headingRule: {
+    height: 2,
+    borderRadius: 1,
+    marginTop: 4,
+    marginBottom: 2,
   },
   headingInput: {
     fontSize: 17,

@@ -2,6 +2,8 @@ import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { TRANSLATIONS, type TranslationInfo } from '@/src/features/bible/translations';
+import { Check } from 'lucide-react-native';
+
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
 
@@ -71,20 +73,26 @@ function TranslationRow({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      style={[
+      style={({ pressed }) => [
         styles.row,
-        {
-          borderColor: active ? colors.accent : colors.line,
-          backgroundColor: active ? colors.accentTint : colors.surfaceSunken,
-        },
+        { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
       ]}>
-      <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>{info.shortName}</Text>
-      <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13, marginTop: 2 }}>
-        {info.name}
-      </Text>
-      <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 2 }}>
-        {info.blurb}
-      </Text>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text
+          style={{
+            color: active ? colors.accent : colors.ink,
+            fontFamily: fonts.uiSemiBold,
+          }}>
+          {info.shortName}
+        </Text>
+        <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
+          {info.name}
+        </Text>
+        <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12 }}>
+          {info.blurb}
+        </Text>
+      </View>
+      {active ? <Check size={18} color={colors.accent} strokeWidth={2.2} /> : null}
     </Pressable>
   );
 }
@@ -104,10 +112,11 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 18 },
   row: {
-    borderRadius: radius.input,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   cancel: {
     alignItems: 'center',

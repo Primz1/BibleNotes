@@ -31,6 +31,7 @@ import { noteHasScriptureRef } from '@/src/features/notes/scriptureRefs';
 import { hydrateNoteUi, useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import { useNotesStore } from '@/src/features/notes/store';
 import { useEditorHistory } from '@/src/features/notes/useEditorHistory';
+import { RecorderHost } from '@/src/features/transcription/RecorderHost';
 import { TemplatePicker } from '@/src/features/sermon/TemplatePicker';
 import { getTemplate, type SermonTemplateId } from '@/src/features/sermon/templates';
 import { documentToHtml, documentToMarkdown } from '@/src/services/export';
@@ -663,6 +664,10 @@ export default function NoteEditorScreen() {
           />
         </View>
       </View>
+
+      {/* The microphone lives here, above the split, so switching the bottom
+          pane to Bible or Study never interrupts a recording in progress. */}
+      <RecorderHost noteId={id} />
 
       <TemplatePicker
         visible={templateOpen}

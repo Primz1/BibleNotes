@@ -38,6 +38,11 @@ const PAIRS = [
   ['inkMuted', 'surface'],
   ['accent', 'bg'],
   ['accent', 'accentTint'],
+  // Words of Christ are body text, so they carry the same 4.5:1 obligation as
+  // ink — and they render over the selection wash as well as plain paper.
+  ['redletter', 'bg'],
+  ['redletter', 'surface'],
+  ['redletter', 'accentTint'],
 ];
 
 const THRESHOLD = 4.5;

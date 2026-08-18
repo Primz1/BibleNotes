@@ -4,7 +4,7 @@
  * built locally/in CI yet — see hasBibleDb().
  */
 import { getVerseByRef, searchVerses } from '../queries';
-import { extractScriptureFromTranscript } from '@/src/features/transcription/extractScripture';
+import { detectReferences } from '@/src/features/transcription/detectReferences';
 import { hasBibleDb, openTestBibleDb } from './testDbAdapter';
 
 const maybeDescribe = hasBibleDb() ? describe : describe.skip;
@@ -37,7 +37,7 @@ maybeDescribe('scripture engine against real bible.db', () => {
       const transcript =
         "Remember that for God so loved the world that he gave his one and only " +
         "Son, that whoever believes in him should not perish but have eternal life.";
-      const hits = await extractScriptureFromTranscript(db, transcript, 'WEB');
+      const hits = await detectReferences(db, transcript, 'WEB');
       const johnHit = hits.find((h) => h.bookId === 43 && h.chapter === 3 && h.verseStart === 16);
       expect(johnHit).toBeDefined();
       expect(johnHit?.source).toBe('quotation');
@@ -51,10 +51,10 @@ maybeDescribe('scripture engine against real bible.db', () => {
         3
       );
       // FTS may still return loosely-related rows via LIKE fallback, but none
-      // should be a strong match — extraction applies the 0.6 overlap gate.
+      // should be a strong match — extraction applies the overlap gate.
       const transcript =
         'the quick brown fox jumps over the lazy dog while nobody watches today';
-      const extracted = await extractScriptureFromTranscript(db, transcript, 'WEB');
+      const extracted = await detectReferences(db, transcript, 'WEB');
       expect(extracted.filter((h) => h.source === 'quotation')).toHaveLength(0);
       void hits; // sanity: query itself doesn't throw
     });
@@ -64,7 +64,7 @@ maybeDescribe('scripture engine against real bible.db', () => {
         'Turn to John chapter three verse sixteen: for God so loved the world, ' +
         'that he gave his one and only Son, that whoever believes in him should ' +
         'not perish but have eternal life.';
-      const hits = await extractScriptureFromTranscript(db, transcript, 'WEB');
+      const hits = await detectReferences(db, transcript, 'WEB');
       const johnHits = hits.filter((h) => h.bookId === 43 && h.chapter === 3 && h.verseStart === 16);
       expect(johnHits).toHaveLength(1);
       expect(johnHits[0].source).toBe('spoken-citation');

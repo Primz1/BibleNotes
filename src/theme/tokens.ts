@@ -9,6 +9,9 @@ export const light = {
   accent: '#9B2C2C',
   accentStrong: '#7A1F1F',
   accentTint: '#F4E6E4',
+  /** Words of Christ. Deliberately warmer and brighter than `accent`, which
+   *  stays reserved for references, verse numbers and selection. */
+  redletter: '#BE3620',
   highlight: '#E8B84B',
 } as const;
 
@@ -23,6 +26,9 @@ export const dark = {
   accent: '#D65A52',
   accentStrong: '#E5766E',
   accentTint: '#241512',
+  /** Lifted well clear of `accent` on dark ground — two similar reds are much
+   *  harder to tell apart against ink than against paper. */
+  redletter: '#F2907F',
   highlight: '#C79A3A',
 } as const;
 
@@ -37,6 +43,7 @@ export type ThemeColors = {
   accent: string;
   accentStrong: string;
   accentTint: string;
+  redletter: string;
   highlight: string;
 };
 

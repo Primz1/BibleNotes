@@ -1,3 +1,4 @@
+import { applyHomophones, isCommonWordBook } from './asrHomophones';
 import { formatReference, getBookById, resolveBookId } from './bookNames';
 import type { ParsedReference } from './parseReference';
 
@@ -6,6 +7,8 @@ export type SpokenConfidence = 'high' | 'medium' | 'low';
 export type SpokenReference = ParsedReference & {
   confidence: SpokenConfidence;
   source: 'spoken-citation';
+  /** Set only for spoken lists like "verses 1, 3, and 5". */
+  verses?: number[];
 };
 
 const ONES: Record<string, number> = {
@@ -144,8 +147,11 @@ function digitizeNumbers(text: string): string {
 function normalizeSpokenWindow(input: string): string {
   let text = input.toLowerCase();
   text = text.replace(/[–—]/g, ' to ');
-  text = text.replace(/[,;:.]/g, ' ');
+  // Commas survive: "verses 1, 3, and 5" is a list, and stripping them first
+  // would flatten it into an unparseable run of digits.
+  text = text.replace(/[;:.]/g, ' ');
   text = text.replace(/\bthru\b/g, ' through');
+  text = applyHomophones(text);
   text = expandOrdinals(text);
   for (const [alias, canon] of Object.entries(SPOKEN_BOOK_ALIASES)) {
     text = text.replace(new RegExp(`\\b${alias}\\b`, 'gi'), canon);
@@ -160,10 +166,32 @@ type ParseHit = {
   chapter: number;
   verseStart: number;
   verseEnd?: number;
+  /**
+   * Non-contiguous verses from a spoken list ("verses 1, 3, and 5").
+   * Absent for plain single verses and ranges.
+   */
+  verses?: number[];
   confidence: SpokenConfidence;
   raw: string;
   index: number;
 };
+
+/**
+ * A spoken list of verse numbers: "1, 3, and 5" / "16 and 17" / "2, 4".
+ * Returns null unless at least two numbers are actually listed, so a single
+ * verse keeps flowing through the simpler paths below.
+ */
+function matchVerseList(s: string): { verses: number[]; length: number } | null {
+  const m = s.match(/^(\d+(?:\s*,\s*\d+)*(?:\s*,?\s*and\s+\d+)?)/);
+  if (!m) return null;
+  const verses = (m[1].match(/\d+/g) ?? []).map(Number);
+  if (verses.length < 2) return null;
+  // A list must be ascending; "3 and 1" is far more likely to be prose.
+  for (let i = 1; i < verses.length; i++) {
+    if (verses[i] <= verses[i - 1]) return null;
+  }
+  return { verses, length: m[0].length };
+}
 
 function tryParseAfterBook(
   after: string,
@@ -175,18 +203,47 @@ function tryParseAfterBook(
 
   // a. chapter N verse(s) M [through|to|- P]
   let m = s.match(
-    /^chapter\s+(\d+)\s+(?:verses?|verse)\s+(\d+)(?:\s+(?:through|to|-)\s+(\d+))?/i
+    /^chapter\s+(\d+)\s+(?:verses?|verse)\s+(\d+)\s*(?:through|to|-)\s*(\d+)/i
   );
   if (m) {
     return {
       bookId,
       chapter: Number(m[1]),
       verseStart: Number(m[2]),
-      verseEnd: m[3] ? Number(m[3]) : undefined,
+      verseEnd: Number(m[3]),
       confidence: 'high',
       raw,
       index,
     };
+  }
+
+  // a2. chapter N verses LIST
+  m = s.match(/^chapter\s+(\d+)\s+(?:verses?|verse)\s+/i);
+  if (m) {
+    const rest = s.slice(m[0].length);
+    const list = matchVerseList(rest);
+    if (list) {
+      return {
+        bookId,
+        chapter: Number(m[1]),
+        verseStart: list.verses[0],
+        verses: list.verses,
+        confidence: 'high',
+        raw,
+        index,
+      };
+    }
+    const single = rest.match(/^(\d+)/);
+    if (single) {
+      return {
+        bookId,
+        chapter: Number(m[1]),
+        verseStart: Number(single[1]),
+        confidence: 'high',
+        raw,
+        index,
+      };
+    }
   }
 
   // chapter N only
@@ -202,28 +259,86 @@ function tryParseAfterBook(
     };
   }
 
-  // a2. bare N verse(s) M [through|to P] — no "chapter" keyword, e.g. "Psalm 119 verse 11"
-  m = s.match(/^(\d+)\s+(?:verses?|verse)\s+(\d+)(?:\s+(?:through|to|-)\s+(\d+))?/i);
+  // b. bare N verse(s) … — no "chapter" keyword, e.g. "Psalm 119 verse 11"
+  m = s.match(/^(\d+)\s+(?:verses?|verse)\s+/i);
+  if (m) {
+    const chapter = Number(m[1]);
+    const rest = s.slice(m[0].length);
+    const ranged = rest.match(/^(\d+)\s*(?:through|to|-)\s*(\d+)/i);
+    if (ranged) {
+      return {
+        bookId,
+        chapter,
+        verseStart: Number(ranged[1]),
+        verseEnd: Number(ranged[2]),
+        confidence: 'high',
+        raw,
+        index,
+      };
+    }
+    const list = matchVerseList(rest);
+    if (list) {
+      return {
+        bookId,
+        chapter,
+        verseStart: list.verses[0],
+        verses: list.verses,
+        confidence: 'high',
+        raw,
+        index,
+      };
+    }
+    const single = rest.match(/^(\d+)/);
+    if (single) {
+      return {
+        bookId,
+        chapter,
+        verseStart: Number(single[1]),
+        confidence: 'high',
+        raw,
+        index,
+      };
+    }
+  }
+
+  // c. bare N M [through|to P] — "John three sixteen to eighteen"
+  m = s.match(/^(\d+)\s+(\d+)\s*(?:through|to|-)\s*(\d+)/);
   if (m) {
     return {
       bookId,
       chapter: Number(m[1]),
       verseStart: Number(m[2]),
-      verseEnd: m[3] ? Number(m[3]) : undefined,
-      confidence: 'high',
+      verseEnd: Number(m[3]),
+      confidence: 'medium',
       raw,
       index,
     };
   }
 
-  // b. bare N M [through|to P]
-  m = s.match(/^(\d+)\s+(\d+)(?:\s+(?:through|to|-)\s+(\d+))?/);
+  // c2. bare N M and P — "John three sixteen and seventeen"
+  m = s.match(/^(\d+)\s+/);
+  if (m) {
+    const list = matchVerseList(s.slice(m[0].length));
+    if (list) {
+      return {
+        bookId,
+        chapter: Number(m[1]),
+        verseStart: list.verses[0],
+        verses: list.verses,
+        confidence: 'medium',
+        raw,
+        index,
+      };
+    }
+  }
+
+  // d. bare N M
+  m = s.match(/^(\d+)\s+(\d+)/);
   if (m) {
     return {
       bookId,
       chapter: Number(m[1]),
       verseStart: Number(m[2]),
-      verseEnd: m[3] ? Number(m[3]) : undefined,
       confidence: 'medium',
       raw,
       index,
@@ -276,6 +391,15 @@ export function parseSpokenReference(input: string): SpokenReference | null {
   const bookMeta = getBookById(best.bookId);
   if (bookMeta && best.chapter > bookMeta.chapterCount) return null;
 
+  // Books that are also ordinary words ("I have a job", "make your mark",
+  // "acts of kindness") need corroboration. A bare chapter guess isn't enough
+  // — require an explicit verse, or a "book of ___" cue in the window.
+  if (bookMeta && isCommonWordBook(bookMeta.name)) {
+    const cued = /\bbook of\b/i.test(normalized);
+    const hasVerse = best.confidence === 'high' || best.confidence === 'medium';
+    if (!cued && !hasVerse) return null;
+  }
+
   const hasExplicitVerse =
     best.confidence === 'high' ||
     (best.confidence === 'medium' && /verse|\d+\s+\d+/.test(best.raw));
@@ -288,6 +412,7 @@ export function parseSpokenReference(input: string): SpokenReference | null {
     chapter: best.chapter,
     verseStart: best.verseStart,
     verseEnd: best.verseEnd,
+    verses: best.verses,
     raw: input.trim(),
     label,
     confidence: best.confidence,

@@ -33,6 +33,11 @@ import {
 } from '@/src/database/interlinear/download';
 import { LexiconSheet } from '@/src/features/lexicon/LexiconSheet';
 import { hydrateNoteUi } from '@/src/features/notes/noteUiStore';
+import { hydrateReaderPrefs } from '@/src/features/bible/readerPrefs';
+import {
+  BIBLE_DB_FILENAME,
+  deleteSupersededBibleDbs,
+} from '@/src/database/bible/version';
 import { hydrateTheme, useSettingsStore } from '@/src/features/settings/store';
 import { AppThemeProvider, useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space } from '@/src/theme/tokens';
@@ -137,6 +142,8 @@ function RootLayout() {
   useEffect(() => {
     void hydrateTheme();
     void hydrateNoteUi();
+    // Reopens the Bible tab where it was last left, before it first mounts.
+    void hydrateReaderPrefs();
   }, []);
 
   useEffect(() => {
@@ -176,6 +183,13 @@ function RootLayout() {
     };
   }, [appDbReady]);
 
+  // Reclaim the ~87 MB held by any previous version's extracted copy. Runs
+  // only once the current one is open, so it can never delete the file in use.
+  useEffect(() => {
+    if (!bibleDbReady) return;
+    void deleteSupersededBibleDbs();
+  }, [bibleDbReady]);
+
   // The bundled Bible database is ~87 MB and is copied out of assets on first
   // launch; keep the splash up until then or we flash a blank screen while
   // SQLiteProvider renders null.
@@ -211,7 +225,7 @@ function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SQLiteProvider
-        databaseName="bible.db"
+        databaseName={BIBLE_DB_FILENAME}
         assetSource={{ assetId: require('../assets/bible/bible.db') }}>
         <BibleDbBridge onReady={markBibleDbReady}>
           <AppThemeProvider>

@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { VerseWord } from '@/src/database/bible/queries';
+import { segmentVerse, type StoredSpans } from '@/src/features/bible/redLetter';
 import { openWordStudy } from '@/src/features/lexicon/openWordStudy';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts } from '@/src/theme/tokens';
@@ -11,6 +12,13 @@ type Props = {
   words?: VerseWord[];
   fontSize?: number;
   lineHeight?: number;
+  /**
+   * Red-letter markup for this verse, straight from the database:
+   * `undefined` = none, `null` = whole verse, otherwise "start-end" pairs.
+   */
+  redSpans?: StoredSpans;
+  /** Selected or just-jumped-to: underline every wrapped line. */
+  underlined?: boolean;
 };
 
 /**
@@ -23,8 +31,18 @@ export function TaggedVerseText({
   words,
   fontSize = 17,
   lineHeight = 28,
+  redSpans,
+  underlined = false,
 }: Props) {
   const { colors } = useTheme();
+  // Applied on the outer Text so it runs under every wrapped line, including
+  // the red segments, rather than only the first.
+  const underline = underlined
+    ? {
+        textDecorationLine: 'underline' as const,
+        textDecorationColor: colors.accent,
+      }
+    : null;
 
   if (words && words.length > 0) {
     return (
@@ -62,12 +80,38 @@ export function TaggedVerseText({
     );
   }
 
+  // Untagged translations: one text node, plus at most a few more when the
+  // verse actually contains words of Christ.
+  const segments = segmentVerse(text, redSpans);
+
   return (
-    <Text style={{ color: colors.ink, fontFamily: fonts.reading, fontSize, lineHeight }}>
+    <Text
+      style={[
+        { color: colors.ink, fontFamily: fonts.reading, fontSize, lineHeight },
+        underline,
+      ]}>
       <Text style={{ fontFamily: fonts.mono, color: colors.accent, fontSize: 11 }}>
         {verseNumber}{' '}
       </Text>
-      {text}
+      {segments.length === 1 ? (
+        // Fast path — no red at all, or the whole verse is red. No splitting,
+        // no extra nodes; only the colour differs.
+        segments[0].red ? (
+          <Text style={{ color: colors.redletter }}>{segments[0].text}</Text>
+        ) : (
+          text
+        )
+      ) : (
+        segments.map((segment, i) =>
+          segment.red ? (
+            <Text key={i} style={{ color: colors.redletter }}>
+              {segment.text}
+            </Text>
+          ) : (
+            <Text key={i}>{segment.text}</Text>
+          )
+        )
+      )}
     </Text>
   );
 }

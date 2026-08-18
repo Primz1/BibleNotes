@@ -141,6 +141,10 @@ export const creditsSections: LegalSection[] = [
     heading: 'Cross-references',
     body: `A curated subset of popular cross-reference links (OpenBible-style votes) for selected passages — not a full third-party dump.`,
   },
+  {
+    heading: 'Topical study data',
+    body: `Nave’s Topical Bible data via Brady Stephenson’s bible-data (github.com/BradyStephenson/bible-data), CC BY 4.0. Nave’s Topical Bible (Orville J. Nave, 1897) is public domain.\n\nTopical groupings are Nave’s own 1897 editorial index, not an algorithmic or doctrinal claim.`,
+  },
 ];
 
 export const licenseNotices: { name: string; license: string; note?: string }[] = [

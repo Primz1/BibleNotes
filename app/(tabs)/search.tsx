@@ -51,7 +51,11 @@ export default function SearchScreen() {
   const setFilterTag = useNotesStore((s) => s.setFilterTag);
   const setPassage = useBibleStore((s) => s.setPassage);
   const translation = useBibleStore((s) => s.translation);
-  const [mode, setMode] = useState<SearchMode>('notes');
+  // Study opens first: the topical index is the surface you can browse without
+  // already knowing what to look for, so it earns the default over Notes.
+  // `useStudyLaunchStore.openSearchStudy` still forces this mode from the
+  // lexicon hand-off — now a no-op in the common case rather than a conflict.
+  const [mode, setMode] = useState<SearchMode>('study');
   const [query, setQuery] = useState('');
   const [notes, setNotes] = useState<NoteSearchHit[]>([]);
   const [tags, setTags] = useState<TagSearchHit[]>([]);
@@ -235,9 +239,9 @@ export default function SearchScreen() {
         return (
           <Pressable
             onPress={() => goToPassage(item.bookId, item.chapter)}
-            style={[
+            style={({ pressed }) => [
               styles.jump,
-              { backgroundColor: colors.accentTint, borderColor: colors.line },
+              { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
             ]}>
             <Text style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
               Go to {item.label}
@@ -328,7 +332,9 @@ export default function SearchScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
-      <View style={styles.modeRow} accessibilityRole="tablist">
+      <View
+        style={[styles.modeRow, { borderBottomColor: colors.line }]}
+        accessibilityRole="tablist">
         {MODES.map((m) => {
           const active = mode === m.id;
           return (
@@ -337,21 +343,22 @@ export default function SearchScreen() {
               onPress={() => setMode(m.id)}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
-              style={[
-                styles.modeChip,
-                {
-                  backgroundColor: active ? colors.surface : colors.surfaceSunken,
-                  borderColor: active ? colors.line : 'transparent',
-                },
-              ]}>
+              style={styles.modeTab}>
               <Text
                 style={{
                   color: active ? colors.ink : colors.inkMuted,
                   fontFamily: active ? fonts.uiSemiBold : fonts.uiMedium,
-                  fontSize: 14,
+                  fontSize: 15,
                 }}>
                 {m.label}
               </Text>
+              {/* The indicator is the only mark of state — no pill, no fill. */}
+              <View
+                style={[
+                  styles.modeUnderline,
+                  { backgroundColor: active ? colors.accent : 'transparent' },
+                ]}
+              />
             </Pressable>
           );
         })}
@@ -361,11 +368,7 @@ export default function SearchScreen() {
         <StudyPanel />
       ) : (
         <>
-          <View
-            style={[
-              styles.field,
-              { backgroundColor: colors.surfaceSunken, borderColor: colors.line },
-            ]}>
+          <View style={[styles.field, { borderColor: colors.line }]}>
             <SearchIcon size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
             <TextInput
               value={query}
@@ -450,17 +453,23 @@ export default function SearchScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: space[3] },
+  // A real header: full width, tabs sharing it evenly, one hairline beneath.
   modeRow: {
     flexDirection: 'row',
-    gap: 8,
     paddingHorizontal: space[5],
-    marginBottom: space[3],
+    marginBottom: space[4],
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  modeChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    paddingTop: space[2],
+    gap: space[2],
+  },
+  modeUnderline: {
+    height: 2,
+    alignSelf: 'stretch',
+    marginHorizontal: space[3],
   },
   field: {
     marginHorizontal: space[5],
@@ -498,9 +507,7 @@ const styles = StyleSheet.create({
   },
   jump: {
     paddingVertical: 14,
-    paddingHorizontal: 14,
-    borderRadius: radius.card,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     marginBottom: space[2],
   },
   row: {

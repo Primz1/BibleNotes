@@ -5,12 +5,12 @@ import {
   setAudioModeAsync,
   type AudioPlayer,
 } from 'expo-audio';
+import { Play, Square } from 'lucide-react-native';
 import * as Sentry from '@sentry/react-native';
 
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { getAppDb } from '@/src/database';
 import {
-  createAudioAttachment,
   deleteAttachment,
   listAttachmentsForNote,
   rebuildNotePlainText,
@@ -20,19 +20,30 @@ import {
 import { insertNoteReference } from '@/src/database/app/references';
 import { getBibleDb } from '@/src/database/bible';
 import { useBibleStore } from '@/src/features/bible/store';
-import { AudioRecorder } from '@/src/features/notes/AudioRecorder';
+import { RecorderControls } from '@/src/features/transcription/RecorderControls';
+import { useRecorderStore } from '@/src/features/transcription/recorderStore';
+import { useTranscriptionStore } from '@/src/features/transcription/transcriptionStore';
 import { DetectedReferencesStrip } from '@/src/features/transcription/DetectedReferencesStrip';
-import { TranscriptSheet } from '@/src/features/transcription/TranscriptSheet';
+import {
+  TranscriptSheet,
+  type TranscriptDestination,
+} from '@/src/features/transcription/TranscriptSheet';
 import { TranscriptionProgressBar } from '@/src/features/transcription/TranscriptionProgress';
 import {
-  extractScriptureFromTranscript,
+  detectReferences,
   type DetectedReference,
-} from '@/src/features/transcription/extractScripture';
+} from '@/src/features/transcription/detectReferences';
+import { buildTranscriptBlocks } from '@/src/features/transcription/transcriptBlocks';
+import {
+  insertBlocksIntoNote,
+  undoBasketInsert,
+  type InsertResult,
+} from '@/src/features/study/insertBasket';
+import { UndoToast } from '@/src/features/study/UndoToast';
 import {
   deleteAttachmentFile,
   fileLooksLikeWav,
   isLegacyCompressedAudioPath,
-  persistRecordingFile,
 } from '@/src/features/transcription/audioFiles';
 import {
   isWhisperNativeAvailable,
@@ -82,13 +93,40 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   const playerRef = useRef<AudioPlayer | null>(null);
   const playingIdRef = useRef<string | null>(null);
 
+  const pending = useRecorderStore((s) => s.pending);
+  const setPending = useRecorderStore((s) => s.setPending);
+  /**
+   * `runTranscribe` closes over fresh state and is rebuilt every render, so
+   * naming it in the claim effect's deps would re-run the claim constantly.
+   * The ref gives the effect the current version without depending on it.
+   */
+  const transcribeRef = useRef<(attachmentId: string, localPath: string) => void>(
+    () => {}
+  );
+
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [progress, setProgress] = useState<TranscribeProgress | null>(null);
+  // Transcription state lives in a store so it survives this panel being
+  // unmounted by the split view mid-run.
+  const progress = useTranscriptionStore((s) => s.progress);
+  const transcribingId = useTranscriptionStore((s) => s.attachmentId);
   const [detected, setDetected] = useState<DetectedReference[]>([]);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [transcriptAtt, setTranscriptAtt] = useState<Attachment | null>(null);
+  const [transcriptRefs, setTranscriptRefs] = useState<DetectedReference[]>([]);
+  const [lastInsert, setLastInsert] = useState<InsertResult | null>(null);
+
+  /** Human-readable phase for the row while a transcription is in flight. */
+  const transcribeStatus =
+    progress?.phase === 'downloading'
+      ? `Downloading model… ${progress.progress}%`
+      : progress?.phase === 'loading'
+        ? 'Loading model…'
+        : progress?.phase === 'transcribing'
+          ? `Transcribing… ${progress.progress}%`
+          : progress?.phase === 'error'
+            ? 'Transcription failed'
+            : 'Preparing…';
 
   const showNotice = useCallback((title: string, message: string) => {
     setSheet({ kind: 'notice', title, message });
@@ -166,42 +204,33 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
     [showNotice, stopPlayback]
   );
 
-  const onSaved = async (uri: string, durationMs?: number) => {
-    try {
-      if (__DEV__) console.log('[sermon-audio] saved recording', uri);
-      const db = await getAppDb();
-      const stub = await createAudioAttachment(db, {
-        noteId,
-        localPath: uri,
-        durationMs: durationMs ?? null,
-      });
-      const localPath = persistRecordingFile(uri, stub.id);
-      await db.runAsync(`UPDATE attachments SET local_path = ? WHERE id = ?`, [
-        localPath,
-        stub.id,
-      ]);
-      if (__DEV__) console.log('[sermon-audio] persisted', localPath);
-
-      // Recordings live in the Audio pane / attachments list only — not as note blocks.
-      await reload();
-
-      if (!fileLooksLikeWav(localPath)) {
-        // Critical failure only — sheet dismisses via Cancel / tap outside / Android back
-        showNotice(
-          'Recording failed',
-          'That clip didn’t save correctly. Delete it and try recording again.'
-        );
-        return;
+  // The recorder now saves the attachment itself, because a recording can be
+  // stopped while this pane is unmounted. All that's left here is to pick the
+  // result up: refresh the list and kick off transcription.
+  useEffect(() => {
+    if (!pending || pending.noteId !== noteId) return;
+    const claimed = pending;
+    setPending(null);
+    void (async () => {
+      try {
+        // Recordings live in the Audio pane / attachments list only — not as note blocks.
+        await reload();
+        if (!fileLooksLikeWav(claimed.localPath)) {
+          showNotice(
+            'Recording failed',
+            'That clip didn’t save correctly. Delete it and try recording again.'
+          );
+          return;
+        }
+        if (isWhisperNativeAvailable()) {
+          transcribeRef.current(claimed.attachmentId, claimed.localPath);
+        }
+      } catch (e) {
+        Sentry.captureException(e);
+        showNotice('Audio', userFacingError(e, 'Couldn’t save the recording.'));
       }
-
-      if (isWhisperNativeAvailable()) {
-        void runTranscribe(stub.id, localPath);
-      }
-    } catch (e) {
-      Sentry.captureException(e);
-      showNotice('Audio', userFacingError(e, 'Couldn’t save the recording.'));
-    }
-  };
+    })();
+  }, [pending, noteId, reload, setPending, showNotice]);
 
   const removeAttachment = async (att: Attachment) => {
     try {
@@ -243,12 +272,22 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       return;
     }
 
-    setBusyId(attachmentId);
-    setProgress({ phase: 'checking', progress: 0, message: 'Preparing…' });
+    // whisper.rn has a single native context. Taking the lock here is what
+    // stops a second tap — after this panel remounted and forgot it was busy —
+    // from calling in again and throwing "Context is already transcribing".
+    const store = useTranscriptionStore.getState();
+    if (!store.begin(attachmentId, noteId)) {
+      showNotice(
+        'Already transcribing',
+        'One recording is being transcribed. Wait for it to finish, then try this one.'
+      );
+      return;
+    }
+
     try {
       const text = await transcribeAudioFile(localPath, {
         modelId: whisperModel,
-        onProgress: setProgress,
+        onProgress: (p) => useTranscriptionStore.getState().setProgress(p),
       });
       if (!text) {
         // Silent — row still shows “Not transcribed yet”; no blocking chatter sheet
@@ -261,7 +300,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       await rebuildNotePlainText(db, noteId, documentToPlainText(documentRef.current));
 
       const bibleDb = await getBibleDb();
-      const refs = await extractScriptureFromTranscript(bibleDb, text, translation);
+      const refs = await detectReferences(bibleDb, text, translation);
       setDetected(refs);
       await reload();
       // No enrichment / success chatter sheets — attachment preview + verse strip are enough
@@ -272,21 +311,22 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         'Transcription failed',
         userFacingError(e, 'Couldn’t finish transcription. Try again.')
       );
-      setProgress({
-        phase: 'error',
-        progress: 0,
-        message: 'Failed',
-      });
+      useTranscriptionStore
+        .getState()
+        .setProgress({ phase: 'error', progress: 0, message: 'Failed' });
     } finally {
-      setBusyId(null);
-      setTimeout(() => setProgress(null), 800);
+      // Release the lock even on failure, or every later attempt is refused.
+      setTimeout(() => useTranscriptionStore.getState().end(), 800);
     }
   };
+
+  transcribeRef.current = (attachmentId, localPath) =>
+    void runTranscribe(attachmentId, localPath);
 
   const findVerses = async (att: Attachment) => {
     if (!att.transcript) return;
     const bibleDb = await getBibleDb();
-    const refs = await extractScriptureFromTranscript(bibleDb, att.transcript, translation);
+    const refs = await detectReferences(bibleDb, att.transcript, translation);
     setDetected(refs);
   };
 
@@ -304,20 +344,73 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       setSheet({ kind: 'delete', att });
       return;
     }
-    if (busyId === att.id) return;
+    if (transcribingId === att.id) return;
     if (!att.transcript) {
       void runTranscribe(att.id, att.localPath);
       return;
     }
     // Transcribed already — open the full text so it can be read and used.
-    setTranscriptAtt(att);
+    void openTranscript(att);
   };
 
-  /** Whole transcript or the picked lines, added as a paragraph. */
-  const insertTranscriptText = (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    appendBlocks([{ id: createBlockId(), type: 'paragraph', text: trimmed }]);
+  /** Detection runs once, on open, and the result feeds both preview and insert. */
+  const openTranscript = async (att: Attachment) => {
+    setTranscriptAtt(att);
+    setTranscriptRefs([]);
+    if (!att.transcript) return;
+    try {
+      const bibleDb = await getBibleDb();
+      setTranscriptRefs(await detectReferences(bibleDb, att.transcript, translation));
+    } catch (e) {
+      // A preview without highlights is still a usable preview.
+      Sentry.captureException(e);
+    }
+  };
+
+  /**
+   * The whole transcript, as editable paragraph blocks, in one write.
+   * High-confidence references land inline as ribbon verses; medium ones stay
+   * in the confirm strip rather than being written without asking.
+   */
+  const addTranscriptToNote = async (
+    destination: TranscriptDestination,
+    keepAudio: boolean
+  ) => {
+    const att = transcriptAtt;
+    if (!att?.transcript) return;
+    const blocks = buildTranscriptBlocks(att.transcript, transcriptRefs);
+    if (!blocks.length) return;
+
+    const toCurrent = destination === 'current';
+    try {
+      const result = await insertBlocksIntoNote({
+        blocks,
+        noteId: toCurrent ? noteId : undefined,
+        createNew: toCurrent ? undefined : { title: 'Sermon notes' },
+        liveDocument: toCurrent ? documentRef.current : null,
+        onLiveAppend: toCurrent ? appendBlocks : undefined,
+      });
+      if (!result) return;
+
+      // Only meaningful for a new note — on the current one the recording is
+      // already attached.
+      if (keepAudio && !toCurrent) {
+        const db = await getAppDb();
+        await db.runAsync(`UPDATE attachments SET note_id = ? WHERE id = ?`, [
+          result.noteId,
+          att.id,
+        ]);
+        await reload();
+      }
+
+      setTranscriptAtt(null);
+      setLastInsert(result);
+      // Medium-confidence references become confirmable chips.
+      setDetected(transcriptRefs.filter((r) => r.tier === 'medium'));
+    } catch (e) {
+      Sentry.captureException(e);
+      showNotice('Add to note', userFacingError(e, 'Couldn’t add the transcript.'));
+    }
   };
 
   const menuActionsFor = (att: Attachment): ActionSheetItem[] => {
@@ -348,7 +441,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       if (att.transcript) {
         actions.push({
           label: 'Read full transcript',
-          onPress: () => setTranscriptAtt(att),
+          onPress: () => void openTranscript(att),
         });
         actions.push({
           label: 'Find verses',
@@ -392,13 +485,12 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
 
   return (
     <View style={styles.wrap}>
-      <AudioRecorder
+      <RecorderControls
         canStart={
           !attachments.some(
             (a) => !a.transcript && !isLegacyCompressedAudioPath(a.localPath)
           )
         }
-        onSaved={(uri, durationMs) => void onSaved(uri, durationMs)}
       />
 
       {progress && progress.phase !== 'done' && progress.phase !== 'error' ? (
@@ -408,18 +500,34 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       {attachments.map((att) => {
         const legacy = isLegacyCompressedAudioPath(att.localPath);
         const isPlaying = playingId === att.id;
-        const isBusy = busyId === att.id;
+        const isBusy = transcribingId === att.id;
         return (
-          <Pressable
-            key={att.id}
-            onPress={() => primaryTap(att)}
-            onLongPress={() => openMenu(att)}
-            delayLongPress={280}
-            style={({ pressed }) => [
-              styles.attRow,
-              { opacity: pressed ? 0.72 : 1 },
-            ]}>
-            <View style={{ flex: 1 }}>
+          <View key={att.id} style={styles.attRow}>
+            {/* Playback is its own control. It used to be buried in the
+                long-press menu, which meant a recording could be transcribed
+                but never listened to. */}
+            <Pressable
+              onPress={() => void playAttachment(att)}
+              disabled={legacy}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={isPlaying ? 'Stop playback' : 'Play recording'}
+              style={({ pressed }) => [
+                styles.playBtn,
+                { borderColor: colors.line, opacity: legacy ? 0.35 : pressed ? 0.6 : 1 },
+              ]}>
+              {isPlaying ? (
+                <Square size={13} color={colors.accent} fill={colors.accent} />
+              ) : (
+                <Play size={14} color={colors.ink} fill={colors.ink} />
+              )}
+            </Pressable>
+
+            <Pressable
+              onPress={() => primaryTap(att)}
+              onLongPress={() => openMenu(att)}
+              delayLongPress={280}
+              style={({ pressed }) => [styles.attBody, { opacity: pressed ? 0.72 : 1 }]}>
               <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium, fontSize: 13 }}>
                 Recording{att.durationMs ? ` · ${formatDuration(att.durationMs)}` : ''}
                 {legacy ? ' · old format' : ''}
@@ -430,28 +538,29 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
                 numberOfLines={2}>
                 {legacy
                   ? 'Delete and record again to transcribe'
-                  : att.transcript
-                    ? att.transcript.slice(0, 120) + (att.transcript.length > 120 ? '…' : '')
-                    : 'Not transcribed yet'}
+                  : isBusy
+                    ? transcribeStatus
+                    : att.transcript
+                      ? att.transcript.slice(0, 120) + (att.transcript.length > 120 ? '…' : '')
+                      : 'Not transcribed yet'}
               </Text>
-            </View>
+            </Pressable>
+
             <Text
               style={{
-                color: isPlaying ? colors.accent : colors.inkMuted,
+                color: isBusy ? colors.accent : colors.inkMuted,
                 fontFamily: fonts.uiMedium,
                 fontSize: 13,
               }}>
-              {isPlaying
-                ? 'Stop'
-                : legacy
-                  ? 'Delete'
-                  : isBusy
-                    ? 'Working…'
-                    : att.transcript
-                      ? 'Read'
-                      : 'Transcribe'}
+              {legacy
+                ? 'Delete'
+                : isBusy
+                  ? 'Working…'
+                  : att.transcript
+                    ? 'Read'
+                    : 'Transcribe'}
             </Text>
-          </Pressable>
+          </View>
         );
       })}
 
@@ -460,7 +569,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         onInsert={(item) => void insertRef(item)}
         onDismiss={(id) => setDetected((prev) => prev.filter((d) => d.id !== id))}
         onInsertHigh={() => {
-          const highs = detected.filter((d) => d.confidence === 'high');
+          const highs = detected.filter((d) => d.tier === 'high');
           void (async () => {
             for (const item of highs) await insertRef(item);
           })();
@@ -494,8 +603,22 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       <TranscriptSheet
         visible={transcriptAtt !== null}
         transcript={transcriptAtt?.transcript ?? ''}
+        references={transcriptRefs}
+        canUseCurrentNote
+        hasAudio={transcriptAtt !== null}
         onClose={() => setTranscriptAtt(null)}
-        onInsert={insertTranscriptText}
+        onAdd={(destination, keepAudio) => void addTranscriptToNote(destination, keepAudio)}
+      />
+
+      <UndoToast
+        visible={lastInsert !== null}
+        message={lastInsert ? `Transcript added to ${lastInsert.noteTitle}` : ''}
+        onUndo={() => {
+          const result = lastInsert;
+          setLastInsert(null);
+          if (result) void undoBasketInsert(result);
+        }}
+        onDismiss={() => setLastInsert(null)}
       />
 
       <ActionSheet
@@ -516,6 +639,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: space[5],
-    paddingVertical: 8,
+    paddingVertical: 10,
+  },
+  attBody: { flex: 1 },
+  playBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

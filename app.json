@@ -71,7 +71,8 @@
     "assetBundlePatterns": [
       "assets/images/**/*",
       "assets/fonts/**/*",
-      "assets/bible/bible.db"
+      "assets/bible/bible.db",
+      "assets/bible/study.db"
     ],
     "experiments": {
       "typedRoutes": true

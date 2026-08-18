@@ -68,6 +68,52 @@ export async function getVerses(
   );
 }
 
+/**
+ * Highest verse number in a chapter, for building the verse picker grid.
+ *
+ * Keyed to the translation on purpose: versification differs between them for
+ * a handful of passages (3 John, Psalm headings, Romans 16), so a grid built
+ * from the wrong translation would offer verses that don't exist. Hits the
+ * `idx_verses_lookup` index and reads no verse text.
+ */
+export async function getChapterVerseCount(
+  db: SQLiteDatabase,
+  bookId: number,
+  chapter: number,
+  translation = 'WEB'
+): Promise<number> {
+  const row = await db.getFirstAsync<{ maxVerse: number | null }>(
+    `SELECT MAX(verse) AS maxVerse FROM verses
+     WHERE translation = ? AND book_id = ? AND chapter = ?`,
+    [translation, bookId, chapter]
+  );
+  return row?.maxVerse ?? 0;
+}
+
+/**
+ * Red-letter data for one chapter, as verse -> spans.
+ *
+ * One query per chapter load, matching how verses themselves are fetched —
+ * never per verse. A `null` value means the whole verse is red; a verse absent
+ * from the map has no words of Christ. Reads via the primary key prefix
+ * (translation, book_id, chapter), so it is a range scan over a few rows.
+ */
+export async function getRedLetterForChapter(
+  db: SQLiteDatabase,
+  bookId: number,
+  chapter: number,
+  translation: string
+): Promise<Map<number, string | null>> {
+  const rows = await db.getAllAsync<{ verse: number; spans: string | null }>(
+    `SELECT verse, spans FROM red_letter_spans
+     WHERE translation = ? AND book_id = ? AND chapter = ?`,
+    [translation, bookId, chapter]
+  );
+  const out = new Map<number, string | null>();
+  for (const row of rows) out.set(row.verse, row.spans);
+  return out;
+}
+
 export async function getVerseByRef(
   db: SQLiteDatabase,
   bookId: number,

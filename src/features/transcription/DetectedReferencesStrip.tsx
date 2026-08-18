@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { DetectedReference } from '@/src/features/transcription/extractScripture';
+import type { DetectedReference } from '@/src/features/transcription/detectReferences';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
 
@@ -23,7 +23,7 @@ export function DetectedReferencesStrip({
 
   if (!items.length) return null;
 
-  const highCount = items.filter((i) => i.confidence === 'high').length;
+  const highCount = items.filter((i) => i.tier === 'high').length;
 
   return (
     <View
@@ -52,7 +52,8 @@ export function DetectedReferencesStrip({
       </View>
 
       {items.map((item) => {
-        const soft = item.confidence === 'low';
+        // Medium tier is exactly what this strip is for: unconfirmed suggestions.
+        const soft = item.tier === 'medium';
         return (
           <View
             key={item.id}
@@ -75,7 +76,7 @@ export function DetectedReferencesStrip({
                     fontSize: 11,
                     marginLeft: 8,
                   }}>
-                  {item.source === 'quotation' ? 'quoted' : 'cited'} · {item.confidence}
+                  {item.source === 'quotation' ? 'quoted' : item.source === 'carry-over' ? 'implied' : 'cited'}
                 </Text>
               </View>
               <Text

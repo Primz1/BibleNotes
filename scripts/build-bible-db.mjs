@@ -248,6 +248,166 @@ function cleanInlineXml(fragment) {
   );
 }
 
+/**
+ * Words-of-Christ extraction.
+ *
+ * Every source that marks Jesus' speech does so with one of three notations:
+ * USFX `<wj>`, USFM `\wj … \wj*`, or OSIS `<q who="Jesus">` milestones. The
+ * functions below turn each into the same thing — character offsets into the
+ * *normalized* verse text, so the runtime only ever slices a string.
+ *
+ * All of this runs at build time. Nothing here ships to the device.
+ */
+
+/** Offsets are half-open [start, end) against normalized text. */
+function encodeSpans(spans) {
+  return spans.map(([a, b]) => `${a}-${b}`).join(',');
+}
+
+/**
+ * True when the spans cover essentially the whole verse, in which case storing
+ * offsets is wasted bytes — a null `spans` column means "all red".
+ */
+function isWholeVerse(spans, textLength) {
+  if (spans.length !== 1) return false;
+  const [start, end] = spans[0];
+  return start <= 1 && end >= textLength - 1;
+}
+
+/**
+ * Same normalization as `cleanInlineXml`, but tracking where `<wj>` content
+ * lands in the output.
+ *
+ * Deliberately a separate function rather than a flag on the original: the
+ * verse text this produces is asserted identical to `cleanInlineXml`'s output,
+ * and that assertion is the entire safety net for offset correctness.
+ */
+function cleanUsfxWithWjSpans(fragment) {
+  // Drop the same note containers first, so their text never reaches offsets.
+  const pruned = fragment
+    .replace(/<f\b[\s\S]*?<\/f>/gi, '')
+    .replace(/<x\b[\s\S]*?<\/x>/gi, '')
+    .replace(/<note\b[\s\S]*?<\/note>/gi, '')
+    .replace(/<ref\b[\s\S]*?<\/ref>/gi, '');
+
+  let raw = '';
+  const marks = [];
+  let depth = 0;
+  let i = 0;
+
+  while (i < pruned.length) {
+    if (pruned[i] === '<') {
+      const close = pruned.indexOf('>', i);
+      if (close === -1) break;
+      const tag = pruned.slice(i + 1, close);
+      const name = tag.replace(/^\//, '').split(/[\s/>]/)[0].toLowerCase();
+      if (name === 'wj') {
+        if (tag.startsWith('/')) {
+          depth = Math.max(0, depth - 1);
+          if (depth === 0) marks.push({ at: raw.length, open: false });
+        } else {
+          if (depth === 0) marks.push({ at: raw.length, open: true });
+          depth++;
+        }
+      }
+      i = close + 1;
+      continue;
+    }
+    raw += pruned[i];
+    i++;
+  }
+
+  return finishSpans(raw, marks);
+}
+
+/**
+ * Collapse whitespace on a raw string while carrying marker positions with it,
+ * then decode entities. Shared by the USFX, USFM and OSIS paths so all three
+ * produce offsets against identically normalized text.
+ */
+function finishSpans(raw, marks) {
+  // Build the collapsed string, recording where each source index landed.
+  let out = '';
+  const mapping = new Array(raw.length + 1).fill(0);
+  let lastWasSpace = true; // leading whitespace is trimmed
+  for (let i = 0; i < raw.length; i++) {
+    mapping[i] = out.length;
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      if (!lastWasSpace) {
+        out += ' ';
+        lastWasSpace = true;
+      }
+      continue;
+    }
+    out += ch;
+    lastWasSpace = false;
+  }
+  mapping[raw.length] = out.length;
+
+  const trimmedEnd = out.replace(/\s+$/, '').length;
+  const clamp = (n) => Math.max(0, Math.min(trimmedEnd, n));
+
+  const spans = [];
+  let open = null;
+  for (const mark of marks) {
+    const at = clamp(mapping[mark.at] ?? out.length);
+    if (mark.open) {
+      if (open === null) open = at;
+    } else if (open !== null) {
+      if (at > open) spans.push([open, at]);
+      open = null;
+    }
+  }
+  // An unclosed marker runs to the end of the verse — normal in poetry, where
+  // \wj is reopened per line and closed only at the end of the speech.
+  if (open !== null && trimmedEnd > open) spans.push([open, trimmedEnd]);
+
+  const text = decodeXmlEntities(out.slice(0, trimmedEnd));
+
+  // Entity decoding shortens the string; offsets past a decoded entity would
+  // drift. Verses containing both entities and red text are rare, so rather
+  // than track that, fall back to whole-verse for them.
+  if (text.length !== trimmedEnd && spans.length) {
+    return { text, spans: [[0, text.length]], degraded: true };
+  }
+  return { text, spans, degraded: false };
+}
+
+/**
+ * Map red-letter spans from one edition of a translation onto another whose
+ * text differs slightly.
+ *
+ * Used for BSB, whose USFX and USFM editions agree on references but match
+ * byte-for-byte in only ~86% of verses. Rather than trust offsets across that
+ * gap, each marked passage is located by its own content. A span is accepted
+ * only when its text appears exactly once in the target, so an ambiguous or
+ * reworded passage yields nothing instead of a guess.
+ *
+ * Returns null when any span fails to place, leaving the verse without red
+ * rather than partially or wrongly marked.
+ */
+function realignSpansByContent(donor, targetText) {
+  const out = [];
+  let searchFrom = 0;
+
+  for (const [start, end] of donor.redSpans) {
+    const needle = donor.text.slice(start, end).trim();
+    // Very short fragments ("Yes.") match in too many places to trust.
+    if (needle.length < 12) return null;
+
+    const first = targetText.indexOf(needle, searchFrom);
+    if (first === -1) return null;
+    // Must be unique in the remainder, or we cannot say which one was meant.
+    if (targetText.indexOf(needle, first + 1) !== -1) return null;
+
+    out.push([first, first + needle.length]);
+    searchFrom = first + needle.length;
+  }
+
+  return out.length ? out : null;
+}
+
 /** Tokenize a USFX verse fragment into display words + optional Strong's numbers. */
 function extractUsfxWords(fragment) {
   // Drop notes, then remove every non-<w> tag so style/sfm attributes never
@@ -349,6 +509,23 @@ function parseUsfx(filePath, { keepWords = false } = {}) {
         if (!verse || !text) continue;
         const row = { bookId, chapter, verse, text };
         if (keepWords) row.words = extractUsfxWords(fragment);
+
+        // Red-letter, when the source marks it. The equality check is the
+        // safety net: offsets mean nothing unless the tracking parse produced
+        // byte-identical text to the one actually stored.
+        if (fragment.includes('<wj')) {
+          const tracked = cleanUsfxWithWjSpans(fragment);
+          if (tracked.spans.length) {
+            if (tracked.text === text && !tracked.degraded) {
+              row.redSpans = tracked.spans;
+            } else {
+              // Normalization diverged. Mark the whole verse rather than risk
+              // putting red ink on the wrong words.
+              row.redSpans = [[0, text.length]];
+              row.redDegraded = true;
+            }
+          }
+        }
         verses.push(row);
       }
     }
@@ -356,8 +533,197 @@ function parseUsfx(filePath, { keepWords = false } = {}) {
   return verses;
 }
 
-function insertTranslation(insertVerse, insertWord, counter, code, rows) {
+/** OSIS book abbreviations, which differ from USFX's. */
+const OSIS_BOOK_IDS = {
+  Gen:1,Exod:2,Lev:3,Num:4,Deut:5,Josh:6,Judg:7,Ruth:8,'1Sam':9,'2Sam':10,'1Kgs':11,'2Kgs':12,
+  '1Chr':13,'2Chr':14,Ezra:15,Neh:16,Esth:17,Job:18,Ps:19,Prov:20,Eccl:21,Song:22,Isa:23,
+  Jer:24,Lam:25,Ezek:26,Dan:27,Hos:28,Joel:29,Amos:30,Obad:31,Jonah:32,Mic:33,Nah:34,Hab:35,
+  Zeph:36,Hag:37,Zech:38,Mal:39,Matt:40,Mark:41,Luke:42,John:43,Acts:44,Rom:45,'1Cor':46,
+  '2Cor':47,Gal:48,Eph:49,Phil:50,Col:51,'1Thess':52,'2Thess':53,'1Tim':54,'2Tim':55,Titus:56,
+  Phlm:57,Heb:58,Jas:59,'1Pet':60,'2Pet':61,'1John':62,'2John':63,'3John':64,Jude:65,Rev:66,
+};
+
+/**
+ * Parse an OSIS Bible, capturing `<q who="Jesus">` as red-letter spans.
+ *
+ * OSIS milestones its markup: both verses and quotes appear as empty elements
+ * with `sID`/`eID` attributes rather than as containing elements, and a quote
+ * can legitimately open in one verse and close in another. So this tracks
+ * whether we are inside Jesus-speech as state across the whole book, and
+ * converts that state into per-verse spans.
+ */
+function parseOsis(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const verses = [];
+
+  // Walk verse by verse; the fragment between a verse's sID and its eID.
+  const verseRe = /<verse\b[^>]*osisID="([^"]+)"[^>]*\/>([\s\S]*?)<verse\b[^>]*eID=/gi;
+  let m;
+  // Jesus-speech carries across verse boundaries, so track it outside the loop.
+  let speaking = false;
+
+  while ((m = verseRe.exec(raw)) !== null) {
+    const osisId = m[1].split(' ')[0];
+    const [bookCode, chapterRaw, verseRaw] = osisId.split('.');
+    const bookId = OSIS_BOOK_IDS[bookCode];
+    const chapter = Number(chapterRaw);
+    const verse = Number(verseRaw);
+    const fragment = m[2];
+
+    // Convert Jesus-quote milestones into open/close marks, honouring state
+    // inherited from the previous verse.
+    const pruned = fragment
+      .replace(/<note\b[\s\S]*?<\/note>/gi, '')
+      .replace(/<reference\b[\s\S]*?<\/reference>/gi, '');
+
+    let text = '';
+    const marks = [];
+    if (speaking) marks.push({ at: 0, open: true });
+
+    let i = 0;
+    while (i < pruned.length) {
+      if (pruned[i] === '<') {
+        const close = pruned.indexOf('>', i);
+        if (close === -1) break;
+        const tag = pruned.slice(i + 1, close);
+        if (/^q\b/i.test(tag)) {
+          if (/who="Jesus"/i.test(tag) && /\bsID=/i.test(tag)) {
+            if (!speaking) marks.push({ at: text.length, open: true });
+            speaking = true;
+          } else if (/\beID=/i.test(tag) && speaking) {
+            marks.push({ at: text.length, open: false });
+            speaking = false;
+          }
+        }
+        i = close + 1;
+        continue;
+      }
+      text += pruned[i];
+      i++;
+    }
+    if (speaking) marks.push({ at: text.length, open: false });
+
+    if (!bookId || !chapter || !verse) continue;
+    const done = finishSpans(text, marks);
+    if (!done.text) continue;
+    verses.push({
+      bookId,
+      chapter,
+      verse,
+      text: done.text,
+      redSpans: done.spans,
+      redDegraded: done.degraded,
+    });
+  }
+
+  return verses;
+}
+
+/**
+ * Read a directory of USFM books, capturing `\wj … \wj*` spans.
+ *
+ * Used only as a span donor for BSB — its verse text stays on the USFX edition
+ * so the Strong's/interlinear alignment is untouched. Two quirks matter:
+ * `\wj` may open before the `\v` marker, and in poetry it is reopened on each
+ * line without being closed, so pairing cannot be assumed.
+ */
+function parseUsfmWithWj(dir) {
+  const out = new Map();
+  if (!fs.existsSync(dir)) return out;
+
+  for (const file of fs.readdirSync(dir)) {
+    if (!/\.usfm$/i.test(file)) continue;
+    const raw = fs.readFileSync(path.join(dir, file), 'utf8').replace(/^\uFEFF/, '');
+    const idMatch = raw.match(/\\id\s+([A-Z0-9]{3})/i);
+    const bookId = USFX_BOOK_IDS[idMatch?.[1]?.toUpperCase()];
+    if (!bookId) continue;
+
+    // Drop footnote and cross-ref content, matching cleanInlineXml.
+    const body = raw
+      .replace(/\\f\b[\s\S]*?\\f\*/gi, ' ')
+      .replace(/\\x\b[\s\S]*?\\x\*/gi, ' ');
+
+    let chapter = 0;
+    let verse = 0;
+    let text = '';
+    let marks = [];
+    let speaking = false;
+
+    const flush = () => {
+      if (!chapter || !verse) return;
+      if (speaking) marks.push({ at: text.length, open: false });
+      const done = finishSpans(text, marks);
+      if (done.text) {
+        out.set(`${bookId}.${chapter}.${verse}`, {
+          text: done.text,
+          redSpans: done.spans,
+          redDegraded: done.degraded,
+        });
+      }
+      text = '';
+      marks = [];
+      // `speaking` intentionally survives the flush — a \wj opened before \v
+      // continues into the next verse.
+      if (speaking) marks.push({ at: 0, open: true });
+    };
+
+    // Tokenize on USFM markers, keeping the text between them.
+    const tokenRe = /\\([a-z]+\d*)\*?\s?|([^\\]+)/gi;
+    let t;
+    while ((t = tokenRe.exec(body)) !== null) {
+      if (t[2] != null) {
+        // Plain text. A verse number follows \v as digits.
+        if (verse === 0 && chapter > 0) {
+          const vm = t[2].match(/^\s*(\d+)\s?/);
+          if (vm) {
+            verse = Number(vm[1]);
+            text += t[2].slice(vm[0].length);
+            continue;
+          }
+        }
+        text += t[2];
+        continue;
+      }
+      const marker = t[1].toLowerCase();
+      const isClose = t[0].includes('*');
+      if (marker === 'wj') {
+        if (isClose) {
+          if (speaking) marks.push({ at: text.length, open: false });
+          speaking = false;
+        } else {
+          if (!speaking) marks.push({ at: text.length, open: true });
+          speaking = true;
+        }
+        continue;
+      }
+      if (marker === 'c') {
+        flush();
+        chapter = 0;
+        verse = 0;
+        // The chapter number arrives as the next text token.
+        const rest = body.slice(tokenRe.lastIndex).match(/^\s*(\d+)/);
+        if (rest) chapter = Number(rest[1]);
+        text = '';
+        continue;
+      }
+      if (marker === 'v') {
+        flush();
+        verse = 0;
+        text = '';
+        continue;
+      }
+      // Any other marker is layout; treat as a space so words don't fuse.
+      text += ' ';
+    }
+    flush();
+  }
+
+  return out;
+}
+
+function insertTranslation(insertVerse, insertWord, counter, code, rows, insertRed, source) {
   let count = 0;
+  let redCount = 0;
   let wordCount = 0;
   let taggedCount = 0;
   for (const row of rows) {
@@ -371,10 +737,24 @@ function insertTranslation(insertVerse, insertWord, counter, code, rows) {
         if (w.strongs_number) taggedCount++;
       }
     }
+    if (row.redSpans?.length && insertRed) {
+      const whole = row.redDegraded || isWholeVerse(row.redSpans, row.text.length);
+      insertRed.run(
+        code,
+        row.bookId,
+        row.chapter,
+        row.verse,
+        whole ? null : encodeSpans(row.redSpans),
+        source,
+        whole ? 'verse' : 'span'
+      );
+      redCount++;
+    }
   }
   console.log(
     `${code} verses: ${count}` +
-      (wordCount ? ` (words: ${wordCount}, Strong's-tagged: ${taggedCount})` : '')
+      (wordCount ? ` (words: ${wordCount}, Strong's-tagged: ${taggedCount})` : '') +
+      (redCount ? ` — red-letter verses: ${redCount}` : '')
   );
   return count;
 }
@@ -382,9 +762,9 @@ function insertTranslation(insertVerse, insertWord, counter, code, rows) {
 function main() {
   fs.mkdirSync(bibleDir, { recursive: true });
 
-  const webPath = path.join(sourceDir, 'getbible-web.json');
+  const webPath = path.join(sourceDir, 'eng-web.usfx.xml');
   if (!fs.existsSync(webPath)) {
-    console.error('Missing raw/bible/getbible-web.json — run `npm run fetch:bible-sources` first.');
+    console.error('Missing raw/bible/eng-web.usfx.xml — run `npm run fetch:bible-sources` first.');
     process.exit(1);
   }
 
@@ -411,6 +791,24 @@ function main() {
       text TEXT NOT NULL,
       UNIQUE (translation, book_id, chapter, verse)
     );
+    -- Words of Christ. One row only for verses that contain any, so the table
+    -- stays a rounding error against the verses table. WITHOUT ROWID because
+    -- IS the lookup — no second index, no duplicated key data.
+    CREATE TABLE red_letter_spans (
+      translation TEXT NOT NULL,
+      book_id INTEGER NOT NULL,
+      chapter INTEGER NOT NULL,
+      verse INTEGER NOT NULL,
+      -- NULL means the entire verse is red (the majority case, stored free).
+      -- Otherwise "start-end" pairs, comma separated, half-open, against the
+      -- normalized text stored in verses.text.
+      spans TEXT,
+      -- Where the markup came from, e.g. 'usfx:wj', 'osis:q-jesus', 'usfm:wj'.
+      source TEXT NOT NULL,
+      -- 'span' when offsets are exact, 'verse' when only whole-verse is known.
+      mode TEXT NOT NULL,
+      PRIMARY KEY (translation, book_id, chapter, verse)
+    ) WITHOUT ROWID;
     CREATE TABLE strongs (
       number TEXT PRIMARY KEY,
       lemma TEXT,
@@ -446,40 +844,104 @@ function main() {
   const insertWord = db.prepare(
     `INSERT INTO verse_words (verse_id, position, word, strongs_number) VALUES (?, ?, ?, ?)`
   );
+  const insertRed = db.prepare(
+    `INSERT OR REPLACE INTO red_letter_spans
+       (translation, book_id, chapter, verse, spans, source, mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
 
   const insertMany = db.transaction(() => {
     for (const b of BOOKS) insertBook.run(...b);
 
     const counter = { id: 1 };
 
-    const web = JSON.parse(fs.readFileSync(webPath, 'utf8'));
-    let webCount = 0;
-    for (const book of web.books) {
-      const bookId = book.nr;
-      for (const ch of book.chapters) {
-        for (const v of ch.verses) {
-          insertVerse.run(counter.id++, 'WEB', bookId, v.chapter, v.verse, (v.text || '').trim());
-          webCount++;
-        }
-      }
-    }
-    console.log(`WEB verses: ${webCount}`);
+    // WEB now comes from eBible's USFX rather than the 2012 getbible JSON
+    // snapshot: the JSON carries no <wj> markup, and its text predates a
+    // decade of corrections (Genesis 2:22 was missing a word).
+    insertTranslation(
+      insertVerse,
+      null,
+      counter,
+      'WEB',
+      parseUsfx(webPath),
+      insertRed,
+      'usfx:wj'
+    );
 
     const webbePath = path.join(sourceDir, 'eng-gb-webbe.usfx.xml');
     if (fs.existsSync(webbePath)) {
-      insertTranslation(insertVerse, null, counter, 'WEBBE', parseUsfx(webbePath));
+      insertTranslation(
+        insertVerse,
+        null,
+        counter,
+        'WEBBE',
+        parseUsfx(webbePath),
+        insertRed,
+        'usfx:wj'
+      );
     } else {
       console.warn('eng-gb-webbe.usfx.xml missing — skipping WEBBE');
     }
 
     const bsbPath = path.join(sourceDir, 'eng-bsb.usfx.xml');
     if (fs.existsSync(bsbPath)) {
+      const bsbRows = parseUsfx(bsbPath, { keepWords: true });
+
+      // BSB's verse text stays on the USFX edition — it is what the Strong's
+      // and interlinear alignment is built against, and swapping it would put
+      // the whole lexicon feature at risk. The USFM edition is used purely as
+      // a red-letter donor: the two editions share references exactly, but
+      // their text matches byte-for-byte in only ~86% of verses, so spans are
+      // lifted only where the text is identical and the rest fall back to
+      // whole-verse marking. Worst case is a verse fully red instead of
+      // partly — never red ink on the wrong words.
+      const bsbWj = parseUsfmWithWj(path.join(sourceDir, 'bsb_usfm'));
+      let lifted = 0;
+      let realigned = 0;
+      let dropped = 0;
+      if (bsbWj.size) {
+        for (const row of bsbRows) {
+          const donor = bsbWj.get(`${row.bookId}.${row.chapter}.${row.verse}`);
+          if (!donor?.redSpans?.length) continue;
+
+          if (donor.text === row.text && !donor.redDegraded) {
+            row.redSpans = donor.redSpans;
+            lifted++;
+            continue;
+          }
+
+          // Text differs, so the donor's offsets don't apply. Re-locate each
+          // red passage by its content instead: take the words the donor marked
+          // and find them in this edition's text. Only accept a unique match.
+          const remapped = realignSpansByContent(donor, row.text);
+          if (remapped) {
+            row.redSpans = remapped;
+            realigned++;
+            continue;
+          }
+
+          // Deliberately give up rather than mark the whole verse. BSB
+          // John 1:38 is the reason: it contains one short line of Jesus
+          // surrounded by narrative and the disciples' own words, so a
+          // whole-verse fallback would print all of it as Christ's speech.
+          // Missing red is a smaller error than misattributed red.
+          dropped++;
+        }
+        console.log(
+          `BSB red-letter: ${lifted} exact, ${realigned} realigned by content, ${dropped} skipped`
+        );
+      } else {
+        console.warn('raw/bible/bsb_usfm missing — BSB ships without red-letter');
+      }
+
       insertTranslation(
         insertVerse,
         insertWord,
         counter,
         'BSB',
-        parseUsfx(bsbPath, { keepWords: true })
+        bsbRows,
+        insertRed,
+        'usfm:wj'
       );
     } else {
       console.warn('eng-bsb.usfx.xml missing — skipping BSB');
@@ -487,35 +949,31 @@ function main() {
 
     const asvPath = path.join(sourceDir, 'eng-asv.zefania.xml');
     if (fs.existsSync(asvPath)) {
+      // ASV has no machine-readable words-of-Christ source, and deriving it
+      // from WEB would mean showing one translation's editorial decisions
+      // inside another. Ships as mode 'none'.
       insertTranslation(insertVerse, null, counter, 'ASV', parseZefania(asvPath));
     } else {
       console.warn('eng-asv.zefania.xml missing — skipping ASV');
     }
 
-    const kjvPath = path.join(sourceDir, 'en_kjv.json');
+    // KJV now comes from OSIS rather than the plain JSON. Two reasons: the
+    // JSON has no words-of-Christ markup, and its `{supplied}` braces were
+    // being stripped along with the words inside them — leaving ungrammatical
+    // text like "and darkness upon the face of the deep" in ~46% of verses.
+    const kjvPath = path.join(sourceDir, 'eng-kjv.osis.xml');
     if (fs.existsSync(kjvPath)) {
-      const raw = fs.readFileSync(kjvPath, 'utf8').replace(/^\uFEFF/, '');
-      const kjv = JSON.parse(raw);
-      let kjvCount = 0;
-      // thiagobodruk format: [{ abbrev, chapters: string[][] }, ...] in canonical order
-      kjv.forEach((book, index) => {
-        const bookId = index + 1;
-        (book.chapters || []).forEach((verses, chIndex) => {
-          const chapter = chIndex + 1;
-          (verses || []).forEach((text, vIndex) => {
-            const cleaned = String(text || '')
-              .replace(/\{[^}]*\}/g, '') // strip KJV translator notes
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (!cleaned) return;
-            insertVerse.run(counter.id++, 'KJV', bookId, chapter, vIndex + 1, cleaned);
-            kjvCount++;
-          });
-        });
-      });
-      console.log(`KJV verses: ${kjvCount}`);
+      insertTranslation(
+        insertVerse,
+        null,
+        counter,
+        'KJV',
+        parseOsis(kjvPath),
+        insertRed,
+        'osis:q-jesus'
+      );
     } else {
-      console.warn('en_kjv.json missing — skipping KJV');
+      console.warn('eng-kjv.osis.xml missing — skipping KJV');
     }
 
     const hebrew = parseStrongsJs(path.join(sourceDir, 'strongs-hebrew.json'), 'hebrew');

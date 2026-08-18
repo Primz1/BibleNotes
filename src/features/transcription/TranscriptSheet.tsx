@@ -1,59 +1,83 @@
 import { useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { FlashList } from '@shopify/flash-list';
-import { Check, X } from 'lucide-react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '@/src/components/EmptyState';
+import type { DetectedReference } from '@/src/features/transcription/detectReferences';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
-import { joinLines, splitTranscript } from './transcriptLines';
+
+export type TranscriptDestination = 'current' | 'new';
 
 type Props = {
   visible: boolean;
   transcript: string;
+  /** Detected once after transcription; never re-parsed here. */
+  references: DetectedReference[];
+  /** False when there is no open note to append to. */
+  canUseCurrentNote: boolean;
+  hasAudio: boolean;
   onClose: () => void;
-  /** Called with the text to add to the note. */
-  onInsert: (text: string) => void;
+  onAdd: (destination: TranscriptDestination, keepAudio: boolean) => void;
 };
 
+type Chunk = { text: string; highlighted: boolean };
+
 /**
- * The full transcript, readable and usable.
- *
- * Previously a recording only ever showed the first 120 characters, so there
- * was no way to read what was said or get any of it into the note. This shows
- * the whole thing and lets you take all of it or just the lines worth keeping.
+ * Split the transcript around detected reference spans so they can be tinted
+ * in place. Ranges are precomputed with the transcript, so this is a slice
+ * walk rather than a parse.
  */
-export function TranscriptSheet({ visible, transcript, onClose, onInsert }: Props) {
+export function buildChunks(transcript: string, references: DetectedReference[]): Chunk[] {
+  const spans = references
+    .map((r) => r.charRange)
+    .filter(([a, b]) => b > a && a >= 0 && b <= transcript.length)
+    .sort((a, b) => a[0] - b[0]);
+
+  const chunks: Chunk[] = [];
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    // Overlapping sentences would double-render; keep the first.
+    if (start < cursor) continue;
+    if (start > cursor) chunks.push({ text: transcript.slice(cursor, start), highlighted: false });
+    chunks.push({ text: transcript.slice(start, end), highlighted: true });
+    cursor = end;
+  }
+  if (cursor < transcript.length) {
+    chunks.push({ text: transcript.slice(cursor), highlighted: false });
+  }
+  return chunks.filter((c) => c.text.length > 0);
+}
+
+/**
+ * The transcript, read-only, with one way forward.
+ *
+ * The previous version made you tick individual lines before anything could
+ * reach the note — fiddly on a phone, and it meant the note only ever got
+ * fragments. Now the whole transcript goes in as editable blocks and the
+ * trimming happens in the editor, where the block tools already work.
+ */
+export function TranscriptSheet({
+  visible,
+  transcript,
+  references,
+  canUseCurrentNote,
+  hasAudio,
+  onClose,
+  onAdd,
+}: Props) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [destination, setDestination] = useState<TranscriptDestination>(
+    canUseCurrentNote ? 'current' : 'new'
+  );
 
-  const lines = useMemo(() => splitTranscript(transcript), [transcript]);
-  const picking = selected.size > 0;
-
-  const toggle = (id: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const close = () => {
-    setSelected(new Set());
-    onClose();
-  };
-
-  const insert = (all: boolean) => {
-    const chosen = all ? lines : lines.filter((l) => selected.has(l.id));
-    const text = joinLines(chosen);
-    if (text) onInsert(text);
-    close();
-  };
+  const chunks = useMemo(() => buildChunks(transcript, references), [transcript, references]);
+  const highTier = references.filter((r) => r.tier === 'high').length;
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={close} transparent>
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} transparent>
       <View style={[styles.backdrop, { paddingTop: insets.top + space[5] }]}>
         <View
           style={[
@@ -65,7 +89,7 @@ export function TranscriptSheet({ visible, transcript, onClose, onInsert }: Prop
               Transcript
             </Text>
             <Pressable
-              onPress={close}
+              onPress={onClose}
               hitSlop={10}
               accessibilityRole="button"
               accessibilityLabel="Close transcript">
@@ -73,87 +97,125 @@ export function TranscriptSheet({ visible, transcript, onClose, onInsert }: Prop
             </Pressable>
           </View>
 
-          <Text style={[styles.hint, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
-            {picking
-              ? `${selected.size} selected`
-              : 'Tap any line to pick just that part, or add it all.'}
-          </Text>
-
-          {lines.length === 0 ? (
+          {transcript.trim().length === 0 ? (
             <EmptyState
               title="Nothing transcribed yet"
               body="Once this recording is transcribed, the text will appear here."
             />
           ) : (
-            <FlashList
-              data={lines}
-              keyExtractor={(l) => l.id}
-              contentContainerStyle={styles.list}
-              renderItem={({ item }) => {
-                const on = selected.has(item.id);
-                return (
+            <>
+              <Text style={[styles.hint, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
+                {highTier > 0
+                  ? `${highTier} reference${highTier === 1 ? '' : 's'} found. Everything goes into the note, where you can trim it.`
+                  : 'The whole transcript goes into the note, where you can trim it.'}
+              </Text>
+
+              <ScrollView
+                style={styles.body}
+                contentContainerStyle={{ paddingBottom: space[4] }}>
+                <Text
+                  style={{
+                    color: colors.ink,
+                    fontFamily: fonts.reading,
+                    fontSize: 15,
+                    lineHeight: 24,
+                  }}>
+                  {chunks.map((chunk, i) =>
+                    chunk.highlighted ? (
+                      <Text
+                        key={i}
+                        style={{ color: colors.accent, backgroundColor: colors.accentTint }}>
+                        {chunk.text}
+                      </Text>
+                    ) : (
+                      <Text key={i}>{chunk.text}</Text>
+                    )
+                  )}
+                </Text>
+              </ScrollView>
+
+              <View style={[styles.footer, { borderTopColor: colors.line }]}>
+                <View style={[styles.segment, { backgroundColor: colors.surfaceSunken }]}>
+                  <DestinationTab
+                    label="This note"
+                    active={destination === 'current'}
+                    disabled={!canUseCurrentNote}
+                    onPress={() => setDestination('current')}
+                  />
+                  <DestinationTab
+                    label="New note"
+                    active={destination === 'new'}
+                    onPress={() => setDestination('new')}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={() => onAdd(destination, false)}
+                  style={({ pressed }) => [
+                    styles.primary,
+                    { backgroundColor: colors.ink, opacity: pressed ? 0.85 : 1 },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add the transcript to the note">
+                  <Text style={{ color: colors.bg, fontFamily: fonts.uiMedium }}>
+                    Add to note
+                  </Text>
+                </Pressable>
+
+                {hasAudio ? (
                   <Pressable
-                    onPress={() => toggle(item.id)}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: on }}
-                    style={({ pressed }) => [
-                      styles.line,
-                      {
-                        borderBottomColor: colors.line,
-                        backgroundColor: on ? colors.surfaceSunken : 'transparent',
-                        opacity: pressed ? 0.75 : 1,
-                      },
-                    ]}>
-                    <View
-                      style={[
-                        styles.tick,
-                        {
-                          borderColor: on ? colors.ink : colors.inkFaint,
-                          backgroundColor: on ? colors.ink : 'transparent',
-                        },
-                      ]}>
-                      {on ? <Check size={12} color={colors.bg} strokeWidth={3} /> : null}
-                    </View>
-                    <Text
-                      style={{
-                        flex: 1,
-                        color: colors.ink,
-                        fontFamily: fonts.reading,
-                        fontSize: 15,
-                        lineHeight: 23,
-                      }}>
-                      {item.text}
+                    onPress={() => onAdd(destination, true)}
+                    style={({ pressed }) => [styles.secondary, { opacity: pressed ? 0.6 : 1 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Add the transcript and keep the recording">
+                    <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 13 }}>
+                      Add &amp; keep audio
                     </Text>
                   </Pressable>
-                );
-              }}
-            />
+                ) : null}
+              </View>
+            </>
           )}
-
-          {lines.length > 0 ? (
-            <View style={[styles.actions, { borderTopColor: colors.line }]}>
-              <Pressable
-                onPress={() => insert(false)}
-                disabled={!picking}
-                style={[styles.btn, { opacity: picking ? 1 : 0.4 }]}
-                accessibilityRole="button"
-                accessibilityLabel="Add selected lines to note">
-                <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
-                  Add selected{picking ? ` (${selected.size})` : ''}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => insert(true)}
-                style={[styles.btn, styles.primary, { backgroundColor: colors.ink }]}
-                accessibilityRole="button"
-                accessibilityLabel="Add the whole transcript to note">
-                <Text style={{ color: colors.bg, fontFamily: fonts.uiMedium }}>Add all</Text>
-              </Pressable>
-            </View>
-          ) : null}
         </View>
       </View>
     </Modal>
+  );
+}
+
+function DestinationTab({
+  label,
+  active,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={disabled ? undefined : onPress}
+      disabled={disabled}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active, disabled: !!disabled }}
+      style={[
+        styles.segmentItem,
+        active
+          ? { backgroundColor: colors.surface, borderColor: colors.line }
+          : { borderColor: 'transparent' },
+        disabled ? { opacity: 0.4 } : null,
+      ]}>
+      <Text
+        style={{
+          color: active ? colors.ink : colors.inkMuted,
+          fontFamily: active ? fonts.uiSemiBold : fonts.ui,
+          fontSize: 13,
+        }}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -179,38 +241,32 @@ const styles = StyleSheet.create({
     paddingBottom: space[2],
     fontSize: 13,
   },
-  list: { paddingHorizontal: space[5], paddingBottom: space[4] },
-  line: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space[3],
-    paddingVertical: 12,
-    paddingHorizontal: space[2],
-    borderRadius: radius.input,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  tick: {
-    width: 18,
-    height: 18,
-    borderRadius: 5,
-    borderWidth: 1.6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 3,
-  },
-  actions: {
-    flexDirection: 'row',
-    gap: space[3],
+  body: { flex: 1, paddingHorizontal: space[5] },
+  footer: {
     paddingHorizontal: space[5],
     paddingTop: space[3],
     borderTopWidth: StyleSheet.hairlineWidth,
+    gap: space[2],
   },
-  btn: {
+  segment: {
+    flexDirection: 'row',
+    borderRadius: radius.pill,
+    padding: 3,
+    gap: 2,
+  },
+  segmentItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  primary: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 13,
     borderRadius: radius.button,
   },
-  primary: {},
+  secondary: { alignItems: 'center', paddingVertical: 8 },
 });

@@ -25,6 +25,7 @@ import {
   type NoteBottomPaneMode,
 } from '@/src/features/notes/noteUiStore';
 import { StudyPanel } from '@/src/features/study/StudyPanel';
+import { RecordingPill } from '@/src/features/transcription/RecordingPill';
 import { SermonAudioPanel } from '@/src/features/transcription/SermonAudioPanel';
 import type { EditorDocument } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
@@ -293,6 +294,8 @@ export function NoteBottomSplit({
           styles.modeBar,
           { borderTopColor: colors.line, backgroundColor: colors.surface },
         ]}>
+        {/* Recording and transcription both stay visible from every pane. */}
+        {mode !== 'audio' ? <RecordingPill onOpen={() => setMode('audio')} /> : null}
         <View
           style={[styles.segment, { backgroundColor: colors.surfaceSunken }]}
           accessibilityRole="tablist">

@@ -37,6 +37,7 @@ import {
 } from '@/src/features/study/insertBasket';
 import { UndoToast } from '@/src/features/study/UndoToast';
 import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
+import { TopicBrowser } from '@/src/features/study/TopicBrowser';
 import { useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import type { Block, EditorDocument } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
@@ -113,6 +114,12 @@ export function StudyPanel({
   const [composerOpen, setComposerOpen] = useState(false);
   const [undo, setUndo] = useState<InsertResult | null>(null);
   const [englishTerm, setEnglishTerm] = useState('');
+  /**
+   * Which study surface is showing. Topics (Nave's index) leads because it is
+   * the browsable one — you can open it knowing nothing, whereas word study
+   * needs you to already have a word in mind.
+   */
+  const [branch, setBranch] = useState<'topics' | 'words'>('topics');
 
   const items = useBasketStore((s) => s.items);
   const toggleRef = useBasketStore((s) => s.toggleRef);
@@ -205,18 +212,23 @@ export function StudyPanel({
   useEffect(() => {
     if (initialStrongs) {
       setQuery(initialStrongs);
+      setBranch('words');
     }
   }, [initialStrongs]);
 
   useEffect(() => {
     return subscribeStudyLaunch((strongs) => {
       setQuery(strongs);
+      setBranch('words');
     });
   }, []);
 
   useEffect(() => {
     const pending = useStudyLaunchStore.getState().consumePendingStrongs();
-    if (pending) setQuery(pending);
+    if (pending) {
+      setQuery(pending);
+      setBranch('words');
+    }
   }, []);
 
   // Also react if a launch arrives while this panel is already mounted.
@@ -224,7 +236,10 @@ export function StudyPanel({
   useEffect(() => {
     if (!pendingStrongs) return;
     const value = useStudyLaunchStore.getState().consumePendingStrongs();
-    if (value) setQuery(value);
+    if (value) {
+      setQuery(value);
+      setBranch('words');
+    }
   }, [pendingStrongs]);
 
   useEffect(() => {
@@ -419,7 +434,6 @@ export function StudyPanel({
             styles.check,
             {
               borderColor: selected ? colors.accent : colors.line,
-              backgroundColor: selected ? colors.accentTint : 'transparent',
             },
           ]}>
           {selected ? <Check size={14} color={colors.accent} strokeWidth={2.4} /> : null}
@@ -447,7 +461,7 @@ export function StudyPanel({
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="love · agape · G26"
+          placeholder={branch === 'topics' ? 'fear · prayer · faith' : 'love · agape · G26'}
           placeholderTextColor={colors.inkFaint}
           autoCapitalize="none"
           autoCorrect={false}
@@ -466,7 +480,40 @@ export function StudyPanel({
         ) : null}
       </View>
 
-      {mode !== 'idle' ? (
+      {/* Topics vs Words. Underline tabs rather than pills or a segmented
+          control, matching the search header one level up. */}
+      <View style={[styles.branchRow, { borderBottomColor: colors.line }]}>
+        {(['topics', 'words'] as const).map((b) => {
+          const active = branch === b;
+          return (
+            <Pressable
+              key={b}
+              onPress={() => setBranch(b)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={styles.branchTab}>
+              <Text
+                style={{
+                  color: active ? colors.ink : colors.inkMuted,
+                  fontFamily: active ? fonts.uiSemiBold : fonts.uiMedium,
+                  fontSize: 14,
+                }}>
+                {b === 'topics' ? 'Topics' : 'Words'}
+              </Text>
+              <View
+                style={[
+                  styles.branchUnderline,
+                  { backgroundColor: active ? colors.accent : 'transparent' },
+                ]}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {branch === 'topics' ? <TopicBrowser query={query} /> : null}
+
+      {branch === 'words' && mode !== 'idle' ? (
         <Text
           style={{
             paddingHorizontal: space[4],
@@ -483,25 +530,27 @@ export function StudyPanel({
         </Text>
       ) : null}
 
-      {studyError ? (
-        <Pressable onPress={() => void runStudy(query)}>
-          <EmptyState title="Study didn’t finish" body={`${studyError} Tap to try again.`} />
-        </Pressable>
-      ) : loading && !verses.length ? (
-        // Verse-shaped so results settle in place rather than replacing a spinner.
-        <View style={styles.skeletonPad}>
-          <VerseListSkeleton rows={4} />
-        </View>
-      ) : (
-        <FlashList
-          data={data}
-          keyExtractor={(row) => row.id}
-          renderItem={renderItem}
-          getItemType={getItemType}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: items.length ? 88 : space[6] }}
-        />
-      )}
+      {branch === 'words' ? (
+        studyError ? (
+          <Pressable onPress={() => void runStudy(query)}>
+            <EmptyState title="Study didn’t finish" body={`${studyError} Tap to try again.`} />
+          </Pressable>
+        ) : loading && !verses.length ? (
+          // Verse-shaped so results settle in place rather than replacing a spinner.
+          <View style={styles.skeletonPad}>
+            <VerseListSkeleton rows={4} />
+          </View>
+        ) : (
+          <FlashList
+            data={data}
+            keyExtractor={(row) => row.id}
+            renderItem={renderItem}
+            getItemType={getItemType}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: items.length ? 88 : space[6] }}
+          />
+        )
+      ) : null}
 
       {items.length > 0 ? (
         <View
@@ -642,5 +691,13 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  branchRow: {
+    flexDirection: 'row',
+    paddingHorizontal: space[4],
+    marginBottom: space[2],
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  branchTab: { flex: 1, alignItems: 'center', paddingTop: 6, gap: 6 },
+  branchUnderline: { height: 2, alignSelf: 'stretch', marginHorizontal: space[4] },
   skeletonPad: { paddingHorizontal: space[5], paddingTop: space[2] },
 });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Alert,
   Pressable,
@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Sentry from '@sentry/react-native';
+import { Check } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { clearInterlinearDb } from '@/src/database/interlinear';
@@ -20,12 +21,17 @@ import {
   type InterlinearDownloadProgress,
 } from '@/src/database/interlinear/download';
 import { useBibleStore } from '@/src/features/bible/store';
-import { TRANSLATIONS } from '@/src/features/bible/translations';
+import {
+  getTranslation,
+  supportsRedLetter,
+  TRANSLATIONS,
+} from '@/src/features/bible/translations';
+import { useReaderPrefsStore } from '@/src/features/bible/readerPrefs';
 import { useSettingsStore } from '@/src/features/settings/store';
 import { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
 import type { ThemePreference } from '@/src/types/models';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts, radius, space, type } from '@/src/theme/tokens';
+import { fonts, radius, space } from '@/src/theme/tokens';
 import { userFacingError } from '@/src/utils/userFacingError';
 
 const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
@@ -34,17 +40,145 @@ const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
   { id: 'auto', label: 'Auto' },
 ];
 
+/**
+ * A heading and the space around it. No box, no surface — the page owns the
+ * only background, and sections are separated by air.
+ */
+function Section({ label, children }: { label: string; children: ReactNode }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.section}>
+      <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
+        {label}
+      </Text>
+      {children}
+    </View>
+  );
+}
+
+/** Explanatory copy under a heading. */
+function Note({ children }: { children: ReactNode }) {
+  const { colors } = useTheme();
+  return (
+    <Text
+      style={{
+        color: colors.inkMuted,
+        fontFamily: fonts.ui,
+        fontSize: 13,
+        lineHeight: 19,
+        marginBottom: space[3],
+      }}>
+      {children}
+    </Text>
+  );
+}
+
+/**
+ * One selectable row.
+ *
+ * Active state is the title in `accent` plus a trailing checkmark — never a
+ * fill, tint or border box. Rows are divided by a single hairline, which is
+ * the only thing drawn.
+ */
+function Row({
+  title,
+  description,
+  active = false,
+  disabled = false,
+  last = false,
+  onPress,
+}: {
+  title: string;
+  description?: string;
+  active?: boolean;
+  disabled?: boolean;
+  last?: boolean;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={disabled ? undefined : onPress}
+      disabled={disabled}
+      accessibilityRole="radio"
+      accessibilityState={{ selected: active, disabled }}
+      style={({ pressed }) => [
+        styles.row,
+        {
+          borderBottomColor: colors.line,
+          borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth,
+          opacity: disabled ? 0.45 : pressed ? 0.55 : 1,
+        },
+      ]}>
+      <View style={styles.rowBody}>
+        <Text
+          style={{
+            color: active ? colors.accent : colors.ink,
+            fontFamily: fonts.uiMedium,
+            fontSize: 15,
+          }}>
+          {title}
+        </Text>
+        {description ? (
+          <Text
+            style={{
+              color: colors.inkFaint,
+              fontFamily: fonts.ui,
+              fontSize: 12,
+              lineHeight: 17,
+            }}>
+            {description}
+          </Text>
+        ) : null}
+      </View>
+      {active ? <Check size={18} color={colors.accent} strokeWidth={2.2} /> : null}
+    </Pressable>
+  );
+}
+
+/** A plain text action — download, remove, a legal link. */
+function TextAction({
+  label,
+  onPress,
+  last = false,
+}: {
+  label: string;
+  onPress: () => void;
+  last?: boolean;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ pressed }) => [
+        styles.row,
+        {
+          borderBottomColor: colors.line,
+          borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth,
+          opacity: pressed ? 0.55 : 1,
+        },
+      ]}>
+      <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 15 }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 export default function SettingsScreen() {
   const { colors } = useTheme();
   const router = useRouter();
   const preference = useSettingsStore((s) => s.themePreference);
   const setThemePreference = useSettingsStore((s) => s.setThemePreference);
-  const enrichmentMode = useSettingsStore((s) => s.enrichmentMode);
-  const setEnrichmentMode = useSettingsStore((s) => s.setEnrichmentMode);
   const whisperModel = useSettingsStore((s) => s.whisperModel);
   const setWhisperModel = useSettingsStore((s) => s.setWhisperModel);
   const translation = useBibleStore((s) => s.translation);
   const setTranslation = useBibleStore((s) => s.setTranslation);
+  const redLetterEnabled = useReaderPrefsStore((s) => s.redLetterEnabled);
+  const setRedLetterEnabled = useReaderPrefsStore((s) => s.setRedLetterEnabled);
+  // A hidden capability rather than a dead switch: ASV has no source data.
+  const redLetterAvailable = supportsRedLetter(translation);
 
   const [interlinearDownloaded, setInterlinearDownloaded] = useState(() =>
     isInterlinearDbDownloaded()
@@ -61,7 +195,10 @@ export default function SettingsScreen() {
       if (__DEV__) console.error(e);
       Alert.alert(
         'Interlinear data',
-        userFacingError(e, 'Couldn’t download interlinear data. Check your connection and try again.')
+        userFacingError(
+          e,
+          'Couldn’t download interlinear data. Check your connection and try again.'
+        )
       );
     } finally {
       setInterlinearProgress(null);
@@ -89,228 +226,131 @@ export default function SettingsScreen() {
         <Text style={[styles.title, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
           Settings
         </Text>
-        <Pressable onPress={() => router.back()}>
+        <Pressable onPress={() => router.back()} hitSlop={8} accessibilityRole="button">
           <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Done</Text>
         </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingBottom: space[8] }}>
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Appearance
-        </Text>
-        <View
-          style={[
-            styles.seg,
-            { backgroundColor: colors.surfaceSunken, borderColor: colors.line },
-          ]}>
-          {THEME_OPTIONS.map((opt) => {
-            const active = preference === opt.id;
-            return (
-              <Pressable
-                key={opt.id}
-                onPress={() => setThemePreference(opt.id)}
-                style={[styles.segOpt, active && { backgroundColor: colors.surface }]}>
-                <Text
-                  style={{
-                    color: active ? colors.ink : colors.inkMuted,
-                    fontFamily: fonts.uiMedium,
-                    fontSize: 13,
-                  }}>
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Reading
-        </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Default translation</Text>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
-            Public-domain texts only. Copyrighted editions (CSB, ESV, NIV…) need a publisher license.
-          </Text>
-          <View style={{ marginTop: 10, gap: 8 }}>
-            {TRANSLATIONS.map((t) => {
-              const active = translation === t.id;
-              return (
-                <Pressable
-                  key={t.id}
-                  onPress={() => setTranslation(t.id)}
-                  style={[
-                    styles.transRow,
-                    {
-                      borderColor: active ? colors.accent : colors.line,
-                      backgroundColor: active ? colors.accentTint : colors.surfaceSunken,
-                    },
-                  ]}>
-                  <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
-                    {t.shortName}
-                  </Text>
-                  <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
-                    {t.name} · {t.license}
-                  </Text>
-                  <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12 }}>
-                    {t.blurb}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Study data
-        </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
-            Interlinear (Greek/Hebrew)
-          </Text>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
-            Original-language text, glosses, and Strong&apos;s numbers for every verse.
-            Optional — about 90 MB, downloaded once, works offline afterward.
-          </Text>
-          {interlinearProgress ? (
-            <View style={{ marginTop: 12 }}>
-              <View style={styles.progressTrack}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    { backgroundColor: colors.accent, width: `${Math.max(4, interlinearProgress.progress)}%` },
-                  ]}
-                />
-              </View>
-              <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12, marginTop: 6 }}>
-                Downloading… {interlinearProgress.progress}%
-              </Text>
-            </View>
-          ) : interlinearDownloaded ? (
-            <>
-              <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12, marginTop: 8 }}>
-                Downloaded · {interlinearDbSizeLabel()}
-              </Text>
-              <Pressable onPress={removeInterlinear} style={{ marginTop: 10 }}>
-                <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Remove</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Pressable onPress={() => void downloadInterlinear()} style={{ marginTop: 10 }}>
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Download</Text>
-            </Pressable>
-          )}
-        </View>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Sync
-        </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Local only for now</Text>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
-            Your notes stay on this device. Cloud sync isn&apos;t available yet — there&apos;s no
-            account to create and nothing to configure here.
-          </Text>
-        </View>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          Transcription
-        </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>AI enrichment</Text>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
-            Recording, on-device Whisper, and scripture extraction always work offline. Enrichment
-            (summary / outline) is optional and never required. Cloud mode sends transcript text
-            only — never the audio.
-          </Text>
-          <View style={{ marginTop: 10, gap: 8 }}>
-            {(
-              [
-                { id: 'off' as const, label: 'Off', blurb: 'Default — transcript + extraction only' },
-                {
-                  id: 'on-device' as const,
-                  label: 'On device',
-                  blurb: 'Phase 5 — small local model (coming soon)',
-                },
-                {
-                  id: 'cloud' as const,
-                  label: 'Cloud (my key)',
-                  blurb: 'Phase 5 — BYO key; text only',
-                },
-              ] as const
-            ).map((opt) => {
-              const active = enrichmentMode === opt.id;
+        <Section label="Appearance">
+          <View style={[styles.seg, { borderColor: colors.line }]}>
+            {THEME_OPTIONS.map((opt) => {
+              const active = preference === opt.id;
               return (
                 <Pressable
                   key={opt.id}
-                  onPress={() => setEnrichmentMode(opt.id)}
-                  style={[
-                    styles.transRow,
-                    {
-                      borderColor: active ? colors.accent : colors.line,
-                      backgroundColor: active ? colors.accentTint : colors.surfaceSunken,
-                    },
-                  ]}>
-                  <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>{opt.label}</Text>
-                  <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
-                    {opt.blurb}
+                  onPress={() => setThemePreference(opt.id)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  style={[styles.segOpt, active && { backgroundColor: colors.surface }]}>
+                  <Text
+                    style={{
+                      color: active ? colors.ink : colors.inkMuted,
+                      fontFamily: fonts.uiMedium,
+                      fontSize: 13,
+                    }}>
+                    {opt.label}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
+        </Section>
 
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium, marginTop: 16 }}>
-            Whisper model
-          </Text>
-          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
-            Downloaded on first use into app storage. Needs a development / EAS build (not Expo Go).
-          </Text>
-          <View style={{ marginTop: 10, gap: 8 }}>
-            {WHISPER_MODELS.map((m) => {
-              const active = whisperModel === m.id;
-              return (
-                <Pressable
-                  key={m.id}
-                  onPress={() => setWhisperModel(m.id)}
-                  style={[
-                    styles.transRow,
-                    {
-                      borderColor: active ? colors.accent : colors.line,
-                      backgroundColor: active ? colors.accentTint : colors.surfaceSunken,
-                    },
-                  ]}>
-                  <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>{m.label}</Text>
-                  <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
-                    {m.blurb}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      </View>
+        <Section label="Translation">
+          <Note>
+            Public-domain texts only. Copyrighted editions (CSB, ESV, NIV…) need a publisher
+            licence.
+          </Note>
+          {TRANSLATIONS.map((t, i) => (
+            <Row
+              key={t.id}
+              title={t.shortName}
+              description={`${t.name} · ${t.blurb}`}
+              active={translation === t.id}
+              last={i === TRANSLATIONS.length - 1}
+              onPress={() => setTranslation(t.id)}
+            />
+          ))}
+        </Section>
 
-      <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-          About
-        </Text>
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line, gap: 14 }]}>
-          <View>
-            <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Church Notes</Text>
-            <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, marginTop: 4 }}>
-              Offline-first notes for sermon and study. Notes and audio stay on your device unless
-              you opt into a future cloud feature.
-            </Text>
-          </View>
+        <Section label="Reading">
+          <Row
+            title="Red letter"
+            description={
+              redLetterAvailable
+                ? 'Show the words of Christ in red.'
+                : `${getTranslation(translation).shortName} has no words-of-Christ data.`
+            }
+            active={redLetterEnabled && redLetterAvailable}
+            disabled={!redLetterAvailable}
+            last
+            onPress={() => setRedLetterEnabled(!redLetterEnabled)}
+          />
+        </Section>
+
+        <Section label="Study data">
+          <Note>
+            Interlinear Greek and Hebrew, glosses, and Strong’s numbers for every verse. Optional —
+            about 90 MB, downloaded once, then works offline.
+          </Note>
+          {interlinearProgress ? (
+            <View style={styles.row}>
+              <View style={styles.rowBody}>
+                <View style={[styles.progressTrack, { backgroundColor: colors.line }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: colors.accent,
+                        width: `${Math.max(4, interlinearProgress.progress)}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 12 }}>
+                  Downloading… {interlinearProgress.progress}%
+                </Text>
+              </View>
+            </View>
+          ) : interlinearDownloaded ? (
+            <>
+              <Row
+                title="Interlinear"
+                description={`Downloaded · ${interlinearDbSizeLabel()}`}
+                active
+                onPress={() => {}}
+              />
+              <TextAction label="Remove" onPress={removeInterlinear} last />
+            </>
+          ) : (
+            <TextAction label="Download interlinear" onPress={() => void downloadInterlinear()} last />
+          )}
+        </Section>
+
+        <Section label="Transcription">
+          <Note>
+            Recording, transcription and scripture detection all run on this device. Audio never
+            leaves your phone. The model downloads on first use and needs a development or EAS
+            build — Expo Go can’t run it.
+          </Note>
+          {WHISPER_MODELS.map((m, i) => (
+            <Row
+              key={m.id}
+              title={m.label}
+              description={m.blurb}
+              active={whisperModel === m.id}
+              last={i === WHISPER_MODELS.length - 1}
+              onPress={() => setWhisperModel(m.id)}
+            />
+          ))}
+        </Section>
+
+        <Section label="About">
+          <Note>
+            Offline-first notes for sermons and study. Everything stays on this device — there is no
+            account and no cloud sync.
+          </Note>
           {(
             [
               { label: 'Privacy Policy', href: '/legal/privacy' },
@@ -318,35 +358,31 @@ export default function SettingsScreen() {
               { label: 'Credits & Attribution', href: '/legal/credits' },
               { label: 'Open Source Licenses', href: '/legal/licenses' },
             ] as const
-          ).map((row) => (
-            <Pressable key={row.href} onPress={() => router.push(row.href)} hitSlop={8}>
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{row.label}</Text>
-            </Pressable>
+          ).map((row, i, all) => (
+            <TextAction
+              key={row.href}
+              label={row.label}
+              onPress={() => router.push(row.href)}
+              last={i === all.length - 1}
+            />
           ))}
-        </View>
-      </View>
+        </Section>
 
-      {__DEV__ ? (
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-            Developer
-          </Text>
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
-            <Pressable
+        {__DEV__ ? (
+          <Section label="Developer">
+            <TextAction
+              label="Break the world (Sentry test)"
+              last
               onPress={() => {
                 Sentry.logger.info('User triggered test error', {
                   action: 'test_error_button_click',
                 });
                 Sentry.metrics.count('test_counter', 1);
                 throw new Error('This is your first error!');
-              }}>
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-                Break the world (Sentry test)
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
+              }}
+            />
+          </Section>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -361,45 +397,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[5],
     paddingBottom: space[4],
   },
-  title: { ...type.screenTitle },
-  section: {
-    paddingHorizontal: space[5],
-    marginBottom: space[5],
-  },
+  title: { fontSize: 24, letterSpacing: -0.3 },
+  /** Generous air above each heading is what separates sections. */
+  section: { paddingHorizontal: space[5], marginBottom: space[8] },
   sectionLabel: {
-    ...type.label,
-    marginBottom: space[2],
+    fontSize: 11,
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    marginBottom: space[3],
   },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[3],
+    paddingVertical: 15,
+  },
+  rowBody: { flex: 1, gap: 3 },
+  /** One control with a subtle track, not three separate boxes. */
   seg: {
     flexDirection: 'row',
-    padding: 3,
-    borderRadius: 10,
+    alignSelf: 'flex-start',
+    borderRadius: radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
+    padding: 3,
     gap: 2,
   },
   segOpt: {
-    flex: 1,
-    alignItems: 'center',
+    paddingHorizontal: 18,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: radius.pill,
   },
-  card: {
-    borderRadius: radius.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: space[4],
-  },
-  transRow: {
-    borderRadius: radius.input,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    gap: 2,
-  },
-  progressTrack: {
-    height: 4,
-    borderRadius: 2,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(120,120,120,0.25)',
-  },
-  progressFill: { height: 4, borderRadius: 2 },
+  progressTrack: { height: 2, borderRadius: 1, overflow: 'hidden' },
+  progressFill: { height: 2 },
 });

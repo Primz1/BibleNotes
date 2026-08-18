@@ -82,6 +82,31 @@ export async function insertBasketIntoNote(opts: {
   });
   if (!blocks.length) return null;
 
+  const result = await insertBlocksIntoNote({ ...opts, blocks });
+  if (result) useBasketStore.getState().clear();
+  return result;
+}
+
+/**
+ * Append blocks to a destination note and return undo metadata.
+ *
+ * The shared core behind both the study basket and transcript insertion —
+ * one place that knows how to create-or-append, keep the live editor in sync,
+ * and hand back enough state to reverse the whole thing.
+ *
+ * Everything lands in a single note update rather than block-by-block, so a
+ * 40-minute sermon transcript is one write, not four hundred.
+ */
+export async function insertBlocksIntoNote(opts: {
+  blocks: Block[];
+  noteId?: string | null;
+  createNew?: { title: string; folderId?: string | null };
+  liveDocument?: EditorDocument | null;
+  onLiveAppend?: (blocks: Block[]) => void;
+}): Promise<InsertResult | null> {
+  const { blocks } = opts;
+  if (!blocks.length) return null;
+
   const db = await getAppDb();
   let noteId = opts.noteId ?? useNoteUiStore.getState().currentNoteId;
   let createdNote = false;
@@ -98,7 +123,6 @@ export async function insertBasketIntoNote(opts: {
     createdNote = true;
     useNoteUiStore.getState().setCurrentNoteId(note.id);
     await useNotesStore.getState().loadNotes();
-    useBasketStore.getState().clear();
     return {
       noteId: note.id,
       noteTitle,
@@ -116,7 +140,6 @@ export async function insertBasketIntoNote(opts: {
     opts.onLiveAppend(blocks);
     const note = useNotesStore.getState().activeNote;
     noteTitle = note?.title || 'Untitled';
-    useBasketStore.getState().clear();
     return {
       noteId,
       noteTitle,
@@ -141,7 +164,6 @@ export async function insertBasketIntoNote(opts: {
     useNotesStore.setState({ activeNote: { ...active, content: nextContent } });
   }
   await useNotesStore.getState().loadNotes();
-  useBasketStore.getState().clear();
 
   return {
     noteId,

@@ -23,9 +23,11 @@ const bibleOnly = process.argv.includes('--bible-only');
 
 const BIBLE_SOURCES = [
   {
-    name: 'getbible-web.json',
-    url: 'https://api.getbible.net/v2/web.json',
-    sha256: '731ddc05b7570ac0c525a74e4a49d6da4f922aec18e7e982514a4f88432ad1ac',
+    // eBible's USFX, not the getbible JSON: the JSON is a 2012 snapshot with no
+    // <wj> markup and a decade of missing corrections.
+    name: 'eng-web.usfx.xml',
+    url: 'https://raw.githubusercontent.com/seven1m/open-bibles/f257a3559025c3f873b48a75019f53a9354ed7de/eng-web.usfx.xml',
+    sha256: '5ffa2626f170a109a4a96afc90775c06f0821cb4ba81ed34e63663e085708d68',
   },
   {
     name: 'eng-gb-webbe.usfx.xml',
@@ -43,9 +45,11 @@ const BIBLE_SOURCES = [
     sha256: 'ef20ebf6b56bf1e3dfab949af55e83ff5887565ed24aeecd51da7a45210914bf',
   },
   {
-    name: 'en_kjv.json',
-    url: 'https://raw.githubusercontent.com/thiagobodruk/bible/13225a15fa5e3e3043495b0c82df56c3fdfeb7f4/json/en_kjv.json',
-    sha256: 'cb31a8aec26786c967e8cd52c325bbbca82a34d4e6c0aec2d2901166f2dec483',
+    // OSIS carries <q who="Jesus"> and keeps the {supplied} words the JSON
+    // edition lost to brace-stripping.
+    name: 'eng-kjv.osis.xml',
+    url: 'https://raw.githubusercontent.com/seven1m/open-bibles/f257a3559025c3f873b48a75019f53a9354ed7de/eng-kjv.osis.xml',
+    sha256: 'eeeae647fc28360ce47f9c0d5cc3b397b7fdd9913fe53dc9f44eb6deee50e253',
   },
   {
     name: 'strongs-greek.json',
@@ -56,6 +60,20 @@ const BIBLE_SOURCES = [
     name: 'strongs-hebrew.json',
     url: 'https://raw.githubusercontent.com/openscriptures/strongs/0acd2f251c2d35ff8db2dece4e0593979d3ac223/hebrew/strongs-hebrew-dictionary.js',
     sha256: '5ce6aeed551c709f49bcfa341cadf2f34bc7599b85d9de9e6ac2ecbf60fc3739',
+  },
+];
+
+/**
+ * BSB's USFM edition, used only as a words-of-Christ donor — its verse text is
+ * never stored. Kept out of BSB_ARCHIVES so `--bible-only` still gets it:
+ * red-letter is part of the Bible build, not the interlinear extra.
+ */
+const RED_LETTER_ARCHIVES = [
+  {
+    name: 'BSB_usfm.zip',
+    url: 'https://github.com/BSB-publishing/bsb2usfm/releases/download/v5.4/BSB_usfm.zip',
+    sha256: '204236da7f2e2b81b41c02c2568b86a9722b690929ca037f00d8c7213ec7778f',
+    outputDir: 'bsb_usfm',
   },
 ];
 
@@ -115,23 +133,43 @@ async function fetchVerified(source, destination) {
   }
 }
 
-function extractZip(archivePath, outputDir) {
+function extractZip(archivePath, outputDir, extension = '.usj') {
   fs.rmSync(outputDir, { recursive: true, force: true });
   fs.mkdirSync(outputDir, { recursive: true });
 
-  const result = spawnSync('tar', ['-xf', archivePath, '-C', outputDir], {
-    cwd: root,
-    encoding: 'utf8',
-  });
-  if (result.status !== 0) {
+  // Paths are relative to `root`: bsdtar on Windows reads a leading "C:" as a
+  // remote host and fails with "Cannot connect to C:".
+  const rel = path.relative(root, archivePath);
+  const relOut = path.relative(root, outputDir);
+
+  // tar handles most zips, but not all of them — Windows' bsdtar rejects some
+  // archives outright. Try it, then fall back to unzip before giving up, so
+  // this works on a bare Windows box and on CI alike.
+  const attempts = [
+    ['tar', ['-xf', rel, '-C', relOut]],
+    ['unzip', ['-oq', rel, '-d', relOut]],
+  ];
+  const failures = [];
+  let extracted = false;
+  for (const [cmd, args] of attempts) {
+    const result = spawnSync(cmd, args, { cwd: root, encoding: 'utf8' });
+    if (result.status === 0) {
+      extracted = true;
+      break;
+    }
+    failures.push(`${cmd}: ${(result.stderr || result.stdout || result.error?.message || 'failed').trim()}`);
+  }
+  if (!extracted) {
     throw new Error(
-      `Could not extract ${path.basename(archivePath)} with tar: ${result.stderr || result.stdout}`
+      `Could not extract ${path.basename(archivePath)}. ${failures.join(' | ')}`
     );
   }
 
-  const files = fs.readdirSync(outputDir).filter((name) => name.endsWith('.usj'));
+  const files = fs.readdirSync(outputDir).filter((name) => name.endsWith(extension));
   if (files.length !== 66) {
-    throw new Error(`Expected 66 USJ files in ${outputDir}, found ${files.length}`);
+    throw new Error(
+      `Expected 66 ${extension} files in ${outputDir}, found ${files.length}`
+    );
   }
   console.log(`Extracted ${files.length} books to ${path.relative(root, outputDir)}`);
 }
@@ -139,6 +177,12 @@ function extractZip(archivePath, outputDir) {
 async function main() {
   for (const source of BIBLE_SOURCES) {
     await fetchVerified(source, path.join(bibleSourceDir, source.name));
+  }
+
+  for (const source of RED_LETTER_ARCHIVES) {
+    const archivePath = path.join(downloadDir, source.name);
+    await fetchVerified(source, archivePath);
+    extractZip(archivePath, path.join(bibleSourceDir, source.outputDir), '.usfm');
   }
 
   if (!bibleOnly) {

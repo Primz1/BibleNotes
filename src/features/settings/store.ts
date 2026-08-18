@@ -4,8 +4,6 @@ import { create } from 'zustand';
 import type { WhisperModelId } from '@/src/features/transcription/whisperModels';
 import type { ThemePreference } from '@/src/types/models';
 
-export type EnrichmentMode = 'off' | 'on-device' | 'cloud';
-
 /** Prefer file-system over AsyncStorage — no native rebuild required.
  * Lazy: constructing File(Paths.document, …) at module load crashes web SSR. */
 function themeFile(): File {
@@ -22,8 +20,6 @@ type SettingsState = {
   themeHydrated: boolean;
   setThemePreference: (value: ThemePreference) => void;
   hydrateTheme: () => Promise<void>;
-  enrichmentMode: EnrichmentMode;
-  setEnrichmentMode: (value: EnrichmentMode) => void;
   whisperModel: WhisperModelId;
   setWhisperModel: (value: WhisperModelId) => void;
 };
@@ -81,8 +77,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
 
   hydrateTheme: () => hydrateTheme(),
 
-  enrichmentMode: 'off',
-  setEnrichmentMode: (enrichmentMode) => set({ enrichmentMode }),
   whisperModel: 'base.en',
   setWhisperModel: (whisperModel) => set({ whisperModel }),
 }));

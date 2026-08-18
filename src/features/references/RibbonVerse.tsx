@@ -223,9 +223,10 @@ export function RibbonVerse({
                     style={[
                       styles.verseText,
                       {
+                        // Active state is carried by ink vs ink-muted alone; a
+                        // fill behind reading text is what this pass removes.
                         color: active ? colors.ink : colors.inkMuted,
                         fontFamily: fonts.readingItalic,
-                        backgroundColor: active ? colors.accentTint : 'transparent',
                       },
                     ]}>
                     <Text style={{ fontFamily: fonts.mono, color: colors.accent, fontSize: 11 }}>

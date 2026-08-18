@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
-import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { useSharedValue } from 'react-native-reanimated';
+import {
+  FlashList,
+  type FlashListRef,
+  type ListRenderItemInfo,
+} from '@shopify/flash-list';
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,6 +28,7 @@ import {
 } from '@/src/database/app/references';
 import { getBibleDb } from '@/src/database/bible';
 import {
+  getRedLetterForChapter,
   getVerseWordsForIds,
   getVerses,
   type VerseRow,
@@ -38,13 +45,27 @@ import {
   type InterlinearVerse,
 } from '@/src/database/interlinear/queries';
 import { useBibleStore } from '@/src/features/bible/store';
-import { getTranslation } from '@/src/features/bible/translations';
+import { useReaderPrefsStore } from '@/src/features/bible/readerPrefs';
+import {
+  DEFAULT_TRANSLATION,
+  getTranslation,
+  INTERLINEAR_TRANSLATION,
+  isKnownTranslation,
+  supportsRedLetter,
+} from '@/src/features/bible/translations';
+import { PassagePicker } from '@/src/features/bible/PassagePicker';
 import { TranslationPicker } from '@/src/features/bible/TranslationPicker';
+import { VerseNoteBacklinks, VerseRowView } from '@/src/features/bible/VerseRowView';
+import {
+  SCRUBBER_IDLE_FADE_MS,
+  VerseScrubber,
+} from '@/src/features/bible/VerseScrubber';
+import { VerseSelectionBar } from '@/src/features/bible/VerseSelectionBar';
+import { useVerseSelectionStore } from '@/src/features/bible/verseSelectionStore';
 import { InterlinearVerseBlock } from '@/src/features/interlinear/InterlinearVerseBlock';
-import { TaggedVerseText } from '@/src/features/lexicon/TaggedVerseText';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
-import { BOOKS, getBookById } from '@/src/utils/bookNames';
+import { getBookById } from '@/src/utils/bookNames';
 import { scaled, useLayoutScale } from '@/src/utils/scale';
 import { userFacingError } from '@/src/utils/userFacingError';
 
@@ -53,56 +74,6 @@ type Props = {
   onInsertVerse?: (label: string) => void;
 };
 
-function VerseNoteBacklinks({
-  notes,
-  compact,
-  onOpenNote,
-}: {
-  notes: NoteHit[];
-  compact: boolean;
-  onOpenNote: (noteId: string) => void;
-}) {
-  const { colors } = useTheme();
-  if (!notes.length) return null;
-
-  if (compact) {
-    const label =
-      notes.length === 1
-        ? `Your note · ${notes[0].title}`
-        : `${notes.length} notes on this verse`;
-    return (
-      <Pressable
-        onPress={() => onOpenNote(notes[0].noteId)}
-        hitSlop={6}
-        style={{ marginTop: 4, marginLeft: 22 }}>
-        <Text
-          style={{ color: colors.accent, fontFamily: fonts.ui, fontSize: 12 }}
-          numberOfLines={1}>
-          {label}
-        </Text>
-      </Pressable>
-    );
-  }
-
-  return (
-    <View style={{ marginTop: 6, marginLeft: 22, gap: 4 }}>
-      {notes.slice(0, 4).map((n) => (
-        <Pressable key={n.noteId} onPress={() => onOpenNote(n.noteId)} hitSlop={4}>
-          <Text
-            style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 12 }}
-            numberOfLines={1}>
-            Your notes · {n.title}
-          </Text>
-        </Pressable>
-      ))}
-      {notes.length > 4 ? (
-        <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 11 }}>
-          +{notes.length - 4} more
-        </Text>
-      ) : null}
-    </View>
-  );
-}
 
 export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const { colors } = useTheme();
@@ -117,10 +88,20 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const setPassage = useBibleStore((s) => s.setPassage);
   const nextChapter = useBibleStore((s) => s.nextChapter);
   const prevChapter = useBibleStore((s) => s.prevChapter);
+  const previousTranslationId = useReaderPrefsStore((s) => s.previousTranslationId);
+  const setPreviousTranslationId = useReaderPrefsStore((s) => s.setPreviousTranslationId);
+  const rememberPosition = useReaderPrefsStore((s) => s.rememberPosition);
+  const rememberTranslation = useReaderPrefsStore((s) => s.rememberTranslation);
+  const lastBookId = useReaderPrefsStore((s) => s.lastBookId);
+  const redLetterEnabled = useReaderPrefsStore((s) => s.redLetterEnabled);
+  const toggleVerseSelection = useVerseSelectionStore((s) => s.toggle);
+  const syncSelectionChapter = useVerseSelectionStore((s) => s.syncChapter);
 
   const [verses, setVerses] = useState<VerseRow[]>([]);
   const [wordsByVerse, setWordsByVerse] = useState<Map<number, VerseWord[]>>(new Map());
   const [notesByVerse, setNotesByVerse] = useState<Map<number, NoteHit[]>>(new Map());
+  /** verse -> spans. Absent verse = no words of Christ; null = whole verse. */
+  const [redByVerse, setRedByVerse] = useState<Map<number, string | null>>(new Map());
   const [interlinear, setInterlinear] = useState(false);
   const [interlinearVerses, setInterlinearVerses] = useState<InterlinearVerse[]>([]);
   const [interlinearAvailable, setInterlinearAvailable] = useState(() =>
@@ -131,11 +112,31 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     useState<InterlinearDownloadProgress | null>(null);
   const [downloadErrorMsg, setDownloadErrorMsg] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerBook, setPickerBook] = useState<number | null>(null);
+  /**
+   * A verse to scroll to once the current chapter has loaded. `mark` is false
+   * when we're only restoring the reading position — switching to interlinear
+   * shouldn't look like the user selected something.
+   */
+  const [pendingVerse, setPendingVerse] = useState<{ verse: number; mark: boolean } | null>(
+    null
+  );
+  /** Topmost verse currently on screen, kept so a mode switch can return to it. */
+  const topVerseRef = useRef<number | null>(null);
+  /** Briefly washed after a jump, so the eye finds the verse it asked for. */
+  const [highlightVerse, setHighlightVerse] = useState<number | null>(null);
   const [selectedVerse, setSelectedVerse] = useState<VerseRow | null>(null);
   const [translationOpen, setTranslationOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const verseListRef = useRef<FlashListRef<VerseRow>>(null);
+  const interlinearListRef = useRef<FlashListRef<InterlinearVerse>>(null);
+  /** 0–1 scroll position, shared with the scrubber thumb. */
+  const scrollFraction = useSharedValue(0);
+  const scrubbing = useSharedValue(false);
+  /** Drives the scrubber's fade — true while scrolling, false shortly after. */
+  const scrollActive = useSharedValue(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const book = getBookById(bookId);
   const hasLexicon = translation === 'BSB';
@@ -165,6 +166,22 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         setWordsByVerse(new Map());
       }
 
+      // One chapter-scoped query, next to the verse fetch — never per verse.
+      if (redLetterEnabled && supportsRedLetter(translation)) {
+        try {
+          setRedByVerse(await getRedLetterForChapter(db, bookId, chapter, translation));
+        } catch (e) {
+          // Reading must not break because red-letter is unavailable, but this
+          // must not be silent either: swallowing it is how a stale extracted
+          // database shipped looking like "red-letter simply doesn't work".
+          if (__DEV__) console.error('[red-letter]', e);
+          Sentry.captureException(e);
+          setRedByVerse(new Map());
+        }
+      } else {
+        setRedByVerse(new Map());
+      }
+
       try {
         const appDb = await getAppDb();
         setNotesByVerse(await listNotesForChapter(appDb, bookId, chapter));
@@ -191,12 +208,13 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       setVerses([]);
       setWordsByVerse(new Map());
       setNotesByVerse(new Map());
+      setRedByVerse(new Map());
       setInterlinearVerses([]);
       setLoadError(userFacingError(e, 'Couldn’t load this chapter. Try again.'));
     } finally {
       setLoading(false);
     }
-  }, [bookId, chapter, translation, interlinear]);
+  }, [bookId, chapter, translation, interlinear, redLetterEnabled]);
 
   useEffect(() => {
     void load();
@@ -224,9 +242,39 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     ? notesByVerse.get(selectedVerse.verse) ?? []
     : [];
 
+  /**
+   * Interlinear forces the base translation to BSB for alignment, so leaving
+   * it has to put back whatever was being read beforehand — otherwise the
+   * reader silently strands you on BSB. The captured value deliberately wins
+   * over any manual translation change made *inside* interlinear.
+   */
+  const enterInterlinear = useCallback(() => {
+    setPreviousTranslationId(translation);
+    // Come back to the same passage rather than the top of the chapter.
+    if (topVerseRef.current != null) {
+      setPendingVerse({ verse: topVerseRef.current, mark: false });
+    }
+    setInterlinear(true);
+    if (translation !== INTERLINEAR_TRANSLATION) setTranslation(INTERLINEAR_TRANSLATION);
+  }, [setPreviousTranslationId, setTranslation, translation]);
+
+  const exitInterlinear = useCallback(() => {
+    if (topVerseRef.current != null) {
+      setPendingVerse({ verse: topVerseRef.current, mark: false });
+    }
+    setInterlinear(false);
+    const restore =
+      previousTranslationId && isKnownTranslation(previousTranslationId)
+        ? previousTranslationId
+        : DEFAULT_TRANSLATION;
+    setPreviousTranslationId(null);
+    // Book and chapter are untouched, so the reader holds its place.
+    if (restore !== translation) setTranslation(restore);
+  }, [previousTranslationId, setPreviousTranslationId, setTranslation, translation]);
+
   const toggleInterlinear = useCallback(() => {
     if (interlinear) {
-      setInterlinear(false);
+      exitInterlinear();
       return;
     }
     if (!interlinearAvailable) {
@@ -234,9 +282,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       setDownloadPromptOpen(true);
       return;
     }
-    setInterlinear(true);
-    if (translation !== 'BSB') setTranslation('BSB');
-  }, [interlinear, interlinearAvailable, translation, setTranslation]);
+    enterInterlinear();
+  }, [enterInterlinear, exitInterlinear, interlinear, interlinearAvailable]);
 
   const startInterlinearDownload = useCallback(async () => {
     setDownloadErrorMsg(null);
@@ -245,8 +292,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       await downloadInterlinearDb((p) => setDownloadProgress(p));
       setInterlinearAvailable(true);
       setDownloadPromptOpen(false);
-      setInterlinear(true);
-      if (translation !== 'BSB') setTranslation('BSB');
+      // Same capture as the toggle path, so a first-run download still restores.
+      enterInterlinear();
     } catch (e) {
       if (__DEV__) console.error(e);
       Sentry.captureException(e);
@@ -256,7 +303,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     } finally {
       setDownloadProgress(null);
     }
-  }, [translation, setTranslation]);
+  }, [enterInterlinear]);
 
   const renderInterlinearRow = useCallback(
     ({ item: iv }: ListRenderItemInfo<InterlinearVerse>) => {
@@ -285,33 +332,122 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     [verses, notesByVerse, compact, openNote]
   );
 
+  const toggleSelect = useCallback(
+    (verse: number) => toggleVerseSelection(bookId, chapter, verse),
+    [bookId, chapter, toggleVerseSelection]
+  );
+
   const renderVerseRow = useCallback(
     ({ item: row }: ListRenderItemInfo<VerseRow>) => (
-      <View style={{ paddingVertical: 6 }}>
-        <Pressable
-          onLongPress={() => setSelectedVerse(row)}
-          onPress={() => {
-            if (onInsertVerse && !hasLexicon) {
-              onInsertVerse(`${book?.name} ${row.chapter}:${row.verse}`);
-            }
-          }}>
-          <TaggedVerseText
-            verseNumber={row.verse}
-            text={row.text}
-            words={wordsByVerse.get(row.id)}
-            fontSize={compact ? 15 : 17}
-            lineHeight={compact ? 24 : 28}
-          />
-        </Pressable>
-        <VerseNoteBacklinks
-          notes={notesByVerse.get(row.verse) ?? []}
-          compact={compact}
-          onOpenNote={openNote}
-        />
-      </View>
+      <VerseRowView
+        row={row}
+        words={wordsByVerse.get(row.id)}
+        notes={notesByVerse.get(row.verse) ?? []}
+        compact={compact}
+        onToggleSelect={toggleSelect}
+        onLongPress={setSelectedVerse}
+        onOpenNote={openNote}
+        highlighted={highlightVerse === row.verse}
+        redSpans={redByVerse.has(row.verse) ? redByVerse.get(row.verse) : undefined}
+      />
     ),
-    [wordsByVerse, notesByVerse, compact, openNote, onInsertVerse, hasLexicon, book]
+    [wordsByVerse, notesByVerse, compact, openNote, toggleSelect, highlightVerse, redByVerse]
   );
+
+  /**
+   * Remember the first verse on screen. Switching to interlinear rebuilds the
+   * list from scratch, which used to dump the reader back at verse 1 — losing
+   * the passage the user was actually reading.
+   */
+  const onViewable = useCallback(
+    ({ viewableItems }: { viewableItems: { item: unknown }[] }) => {
+      const first = viewableItems[0]?.item as { verse?: number } | undefined;
+      if (first?.verse != null) topVerseRef.current = first.verse;
+    },
+    []
+  );
+
+  /** Drives the scrubber thumb from ordinary scrolling. */
+  const onListScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      // A scrub already moved the thumb; the resulting scroll must not fight it.
+      if (scrubbing.value) return;
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      const travel = contentSize.height - layoutMeasurement.height;
+      scrollFraction.value =
+        travel > 0 ? Math.min(1, Math.max(0, contentOffset.y / travel)) : 0;
+
+      // Show the thumb while scrolling, then let it fade back out.
+      scrollActive.value = true;
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+      idleTimer.current = setTimeout(() => {
+        scrollActive.value = false;
+      }, SCRUBBER_IDLE_FADE_MS);
+    },
+    [scrollFraction, scrubbing, scrollActive]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+    };
+  }, []);
+
+  // A new chapter starts at the top, so the thumb belongs there too.
+  useEffect(() => {
+    scrollFraction.value = 0;
+  }, [bookId, chapter, translation, interlinear, scrollFraction]);
+
+  // Changing passage genuinely starts at the top; only a mode switch restores.
+  useEffect(() => {
+    topVerseRef.current = null;
+  }, [bookId, chapter]);
+
+  // Selection belongs to one chapter; moving away drops it.
+  useEffect(() => {
+    syncSelectionChapter(bookId, chapter);
+  }, [bookId, chapter, syncSelectionChapter]);
+
+  // Remember the reading position; the store debounces the actual write.
+  // Translation is skipped while interlinear is on, so its forced BSB base
+  // never becomes the translation the app reopens in.
+  useEffect(() => {
+    rememberPosition(bookId, chapter);
+    if (!interlinear) rememberTranslation(translation);
+  }, [bookId, chapter, translation, interlinear, rememberPosition, rememberTranslation]);
+
+  // A verse picked in the picker can only be scrolled to once its chapter has
+  // actually loaded, so the request is parked until `verses` catches up.
+  useEffect(() => {
+    if (pendingVerse == null || loading) return;
+    const { verse: target, mark } = pendingVerse;
+    setPendingVerse(null);
+    const index = interlinear
+      ? interlinearVerses.findIndex((v) => v.verse === target)
+      : verses.findIndex((v) => v.verse === target);
+    if (index < 0) return;
+    if (interlinear) {
+      interlinearListRef.current?.scrollToIndex({ index, animated: false });
+    } else {
+      verseListRef.current?.scrollToIndex({ index, animated: false });
+    }
+    if (mark) setHighlightVerse(target);
+  }, [pendingVerse, loading, interlinear, verses, interlinearVerses]);
+
+  // The mark is a pointer, not a state worth keeping.
+  useEffect(() => {
+    if (highlightVerse == null) return;
+    const id = setTimeout(() => setHighlightVerse(null), 1800);
+    return () => clearTimeout(id);
+  }, [highlightVerse]);
+
+  const seekVerse = useCallback((index: number) => {
+    verseListRef.current?.scrollToIndex({ index, animated: false });
+  }, []);
+
+  const seekInterlinear = useCallback((index: number) => {
+    interlinearListRef.current?.scrollToIndex({ index, animated: false });
+  }, []);
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.bg }]}>
@@ -319,7 +455,6 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         <View style={styles.header}>
           <Pressable
             onPress={() => {
-              setPickerBook(null);
               setPickerOpen(true);
             }}
             style={styles.titleBtn}
@@ -379,7 +514,6 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         <View style={[styles.compactHeader, { borderBottomColor: colors.line }]}>
           <Pressable
             onPress={() => {
-              setPickerBook(null);
               setPickerOpen(true);
             }}
             style={styles.compactTitleBtn}
@@ -464,30 +598,75 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
           </Pressable>
         </View>
       ) : interlinear ? (
-        <FlashList
-          data={interlinearVerses}
-          keyExtractor={(iv) => iv.ref}
-          contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
-          ListEmptyComponent={
-            <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, marginTop: 24 }}>
-              No interlinear text for this chapter.
-            </Text>
-          }
-          renderItem={renderInterlinearRow}
-        />
+        <View style={styles.listArea}>
+          <FlashList
+            ref={interlinearListRef}
+            data={interlinearVerses}
+            keyExtractor={(iv) => iv.ref}
+            contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
+            onScroll={onListScroll}
+            scrollEventThrottle={16}
+            onViewableItemsChanged={onViewable}
+            // The scrubber is the single scroll affordance; two indicators down
+            // the same edge is the regression this replaces.
+            showsVerticalScrollIndicator={false}
+            ListEmptyComponent={
+              <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, marginTop: 24 }}>
+                No interlinear text for this chapter.
+              </Text>
+            }
+            renderItem={renderInterlinearRow}
+          />
+          <VerseScrubber
+            count={interlinearVerses.length}
+            fraction={scrollFraction}
+            dragging={scrubbing}
+            visible={scrollActive}
+            onSeek={seekInterlinear}
+            labelForIndex={(i) => String(interlinearVerses[i]?.verse ?? i + 1)}
+          />
+        </View>
       ) : (
-        <FlashList
-          data={verses}
-          keyExtractor={(v) => String(v.id)}
-          contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
-          ListEmptyComponent={
-            <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, marginTop: 24 }}>
-              No verses found for this translation.
-            </Text>
-          }
-          renderItem={renderVerseRow}
-        />
+        <View style={styles.listArea}>
+          <FlashList
+            ref={verseListRef}
+            data={verses}
+            keyExtractor={(v) => String(v.id)}
+            contentContainerStyle={{ paddingHorizontal: space[5], paddingBottom: 80 }}
+            onScroll={onListScroll}
+            scrollEventThrottle={16}
+            onViewableItemsChanged={onViewable}
+            // The scrubber is the single scroll affordance; two indicators down
+            // the same edge is the regression this replaces.
+            showsVerticalScrollIndicator={false}
+            ListEmptyComponent={
+              <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, marginTop: 24 }}>
+                No verses found for this translation.
+              </Text>
+            }
+            renderItem={renderVerseRow}
+          />
+          <VerseScrubber
+            count={verses.length}
+            fraction={scrollFraction}
+            dragging={scrubbing}
+            visible={scrollActive}
+            onSeek={seekVerse}
+            labelForIndex={(i) => String(verses[i]?.verse ?? i + 1)}
+          />
+        </View>
       )}
+
+      <VerseSelectionBar
+        bookId={bookId}
+        chapter={chapter}
+        verses={verses}
+        onInsertVerse={onInsertVerse}
+        onNavigate={(nextBook, nextChapter, verse) => {
+          setPassage(nextBook, nextChapter);
+          setPendingVerse({ verse, mark: true });
+        }}
+      />
 
       <View style={[styles.pager, { borderTopColor: colors.line, backgroundColor: colors.surface }]}>
         <Pressable onPress={prevChapter} style={styles.pagerBtn}>
@@ -504,57 +683,20 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         </Pressable>
       </View>
 
-      <Modal visible={pickerOpen} animationType="slide" onRequestClose={() => setPickerOpen(false)}>
-        <SafeAreaView
-          style={{ flex: 1, backgroundColor: colors.bg, paddingTop: space[3] }}
-          edges={['top', 'bottom']}>
-          <View style={styles.pickerHeader}>
-            <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 18 }}>
-              {pickerBook ? getBookById(pickerBook)?.name : 'Choose book'}
-            </Text>
-            <Pressable onPress={() => setPickerOpen(false)}>
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Done</Text>
-            </Pressable>
-          </View>
-          {pickerBook == null ? (
-            <ScrollView contentContainerStyle={{ padding: space[5], gap: 8 }}>
-              {BOOKS.map((b) => (
-                <Pressable
-                  key={b.id}
-                  onPress={() => setPickerBook(b.id)}
-                  style={[styles.bookRow, { borderBottomColor: colors.line }]}>
-                  <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>{b.name}</Text>
-                  <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui }}>{b.testament}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          ) : (
-            <View style={styles.chapterGrid}>
-              {Array.from(
-                { length: getBookById(pickerBook)?.chapterCount ?? 0 },
-                (_, i) => i + 1
-              ).map((n) => (
-                <Pressable
-                  key={n}
-                  onPress={() => {
-                    setPassage(pickerBook, n);
-                    setPickerOpen(false);
-                  }}
-                  style={[
-                    styles.chapterCell,
-                    {
-                      backgroundColor: colors.surfaceSunken,
-                      borderColor:
-                        n === chapter && pickerBook === bookId ? colors.accent : colors.line,
-                    },
-                  ]}>
-                  <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>{n}</Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-        </SafeAreaView>
-      </Modal>
+      <PassagePicker
+        visible={pickerOpen}
+        lastBookId={lastBookId}
+        currentBookId={bookId}
+        currentChapter={chapter}
+        translation={translation}
+        onClose={() => setPickerOpen(false)}
+        onSelect={(nextBook, nextChapter, verse) => {
+          setPassage(nextBook, nextChapter);
+          setPickerOpen(false);
+          // The chapter has to load before there's a row to scroll to.
+          setPendingVerse(verse != null ? { verse, mark: true } : null);
+        }}
+      />
 
       <Modal
         visible={!!selectedVerse}
@@ -701,6 +843,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
+  /** Positioning context for the scrubber rail overlaid on the list. */
+  listArea: { flex: 1, minHeight: 0 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -760,32 +904,6 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   pagerBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  pickerHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: space[5],
-    paddingVertical: space[3],
-  },
-  bookRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  chapterGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    padding: space[5],
-  },
-  chapterCell: {
-    width: 48,
-    height: 48,
-    borderRadius: radius.button,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   actionBackdrop: {
     flex: 1,
     justifyContent: 'flex-end',

@@ -24,6 +24,7 @@ import 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppErrorBoundary } from '@/src/components/AppErrorBoundary';
+import { BackgroundHousekeeping } from '@/src/components/BackgroundHousekeeping';
 import { initDatabase } from '@/src/database';
 import { setBibleDb } from '@/src/database/bible';
 import { setInterlinearDb } from '@/src/database/interlinear';
@@ -194,6 +195,7 @@ function RootLayout() {
           <AppThemeProvider>
             <RootNav />
             <LexiconSheet />
+            <BackgroundHousekeeping />
           </AppThemeProvider>
         </BibleDbBridge>
       </SQLiteProvider>
@@ -252,6 +254,10 @@ function RootNav() {
         <Stack.Screen name="scripture-index" />
         <Stack.Screen
           name="settings"
+          options={{ presentation: 'modal', headerShown: false }}
+        />
+        <Stack.Screen
+          name="storage"
           options={{ presentation: 'modal', headerShown: false }}
         />
       </Stack>

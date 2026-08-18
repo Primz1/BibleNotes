@@ -9,6 +9,10 @@ import {
   WHISPER_MODELS,
   type WhisperModelId,
 } from '@/src/features/transcription/whisperModels';
+import {
+  registerWhisperReleaser,
+  whisperIdleUnloader,
+} from '@/src/lib/memory/whisperLifecycle';
 
 export type { WhisperModelId } from '@/src/features/transcription/whisperModels';
 export { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
@@ -174,36 +178,44 @@ export async function transcribeAudioFile(
   const modelId = opts.modelId ?? 'base.en';
   const onProgress = opts.onProgress;
 
-  const modelPath = await ensureWhisperModel(modelId, onProgress);
-  const ctx = await getContext(modelPath, onProgress);
+  // Pin the model for the whole job (load on demand, never unload mid-job).
+  whisperIdleUnloader.noteStart();
+  try {
+    const modelPath = await ensureWhisperModel(modelId, onProgress);
+    const ctx = await getContext(modelPath, onProgress);
 
-  onProgress?.({ phase: 'transcribing', progress: 0, message: 'Reading audio…' });
+    onProgress?.({ phase: 'transcribing', progress: 0, message: 'Reading audio…' });
 
-  const { pcm, channels } = readWavPcm(audioUri);
-  const mono = toMonoInt16(pcm, channels);
+    const { pcm, channels } = readWavPcm(audioUri);
+    const mono = toMonoInt16(pcm, channels);
 
-  onProgress?.({ phase: 'transcribing', progress: 0, message: 'Transcribing…' });
+    onProgress?.({ phase: 'transcribing', progress: 0, message: 'Transcribing…' });
 
-  // Sermon-tuned defaults: English, vocab prompt, greedy decode + modest beam.
-  // Model size (Settings) remains the biggest accuracy lever on-device.
-  const { promise } = ctx.transcribeData(mono, {
-    language: 'en',
-    prompt: SERMON_WHISPER_PROMPT,
-    temperature: 0,
-    beamSize: 5,
-    onProgress: (p: number) => {
-      onProgress?.({
-        phase: 'transcribing',
-        progress: Math.max(0, Math.min(100, p)),
-        message: `Transcribing… ${Math.round(p)}%`,
-      });
-    },
-  });
+    // Sermon-tuned defaults: English, vocab prompt, greedy decode + modest beam.
+    // Model size (Settings) remains the biggest accuracy lever on-device.
+    const { promise } = ctx.transcribeData(mono, {
+      language: 'en',
+      prompt: SERMON_WHISPER_PROMPT,
+      temperature: 0,
+      beamSize: 5,
+      onProgress: (p: number) => {
+        whisperIdleUnloader.touch();
+        onProgress?.({
+          phase: 'transcribing',
+          progress: Math.max(0, Math.min(100, p)),
+          message: `Transcribing… ${Math.round(p)}%`,
+        });
+      },
+    });
 
-  const { result } = await promise;
-  const text = (result ?? '').trim();
-  onProgress?.({ phase: 'done', progress: 100, message: 'Done' });
-  return text;
+    const { result } = await promise;
+    const text = (result ?? '').trim();
+    onProgress?.({ phase: 'done', progress: 100, message: 'Done' });
+    return text;
+  } finally {
+    // Job done — arm the idle timer so the model unloads if unused.
+    whisperIdleUnloader.noteEnd();
+  }
 }
 
 export async function releaseWhisper(): Promise<void> {
@@ -215,3 +227,6 @@ export async function releaseWhisper(): Promise<void> {
     loadedModelPath = null;
   }
 }
+
+// The memory manager / idle unloader frees the resident model through this.
+registerWhisperReleaser(releaseWhisper);

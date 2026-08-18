@@ -226,6 +226,25 @@ export default function SettingsScreen() {
 
       <View style={styles.section}>
         <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
+          Storage
+        </Text>
+        <Pressable
+          onPress={() => router.push('/storage')}
+          style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <View style={{ flex: 1, paddingRight: space[4] }}>
+              <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>Manage storage</Text>
+              <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, marginTop: 4 }}>
+                See what’s using space and clear temporary files.
+              </Text>
+            </View>
+            <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 18 }}>›</Text>
+          </View>
+        </Pressable>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
           Sync & account
         </Text>
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.line }]}>

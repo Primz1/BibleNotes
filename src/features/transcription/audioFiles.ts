@@ -1,5 +1,11 @@
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 
+import { RECORDINGS_SCRATCH_SEGMENTS } from '@/src/lib/storage/cacheManifest';
+import {
+  registerActiveRecording,
+  unregisterActiveRecording,
+} from '@/src/lib/storage/recordingRegistry';
+
 /** Whisper-compatible capture: 16 kHz mono 16-bit PCM. */
 export const SERMON_STREAM = {
   sampleRate: 16000,
@@ -11,8 +17,13 @@ function audioDir(): Directory {
   return new Directory(Paths.document, 'audio');
 }
 
+/**
+ * Live-recording scratch lives in the manifest-owned cache directory so the
+ * cleanup engine can find and evict orphaned captures. Do not write recording
+ * scratch anywhere else (§1 "one owner for all cache paths").
+ */
 function cacheRecordingsDir(): Directory {
-  return new Directory(Paths.cache, 'recordings');
+  return new Directory(Paths.cache, ...RECORDINGS_SCRATCH_SEGMENTS);
 }
 
 export function ensureAudioDir(): Directory {
@@ -199,6 +210,9 @@ export class LiveWavWriter {
 
     const handle = file.open(FileMode.ReadWrite);
     handle.writeBytes(createWavHeader({ dataSize: 0, sampleRate, channels }));
+    // Pin this scratch file so a concurrent cleanup sweep never deletes an
+    // in-progress recording.
+    registerActiveRecording(file.uri);
     return new LiveWavWriter(file, handle, sampleRate, channels);
   }
 
@@ -244,6 +258,7 @@ export class LiveWavWriter {
       // ignore
     }
     this.closed = true;
+    unregisterActiveRecording(this.file.uri);
     try {
       if (this.file.exists) this.file.delete();
     } catch {
@@ -267,6 +282,7 @@ export function persistRecordingFile(sourceUri: string, attachmentId: string): s
   const source = new File(sourceUri);
   if (source.exists) {
     source.moveSync(dest, { overwrite: true });
+    unregisterActiveRecording(sourceUri);
     return dest.uri;
   }
 
@@ -274,6 +290,7 @@ export function persistRecordingFile(sourceUri: string, attachmentId: string): s
   const alt = new File(sourceUri.replace(/^file:\/\//, ''));
   if (alt.exists) {
     alt.copySync(dest, { overwrite: true });
+    unregisterActiveRecording(sourceUri);
     return dest.uri;
   }
 

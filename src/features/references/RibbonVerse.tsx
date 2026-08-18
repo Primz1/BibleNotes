@@ -13,6 +13,7 @@ import {
   type VerseWord,
 } from '@/src/database/bible/queries';
 import { useBibleStore } from '@/src/features/bible/store';
+import { getChapterContext } from '@/src/features/references/verseContextCache';
 import { LexiconWordChips } from '@/src/features/lexicon/TaggedVerseText';
 import { openWordStudy } from '@/src/features/lexicon/openWordStudy';
 import { useTheme } from '@/src/theme/ThemeProvider';
@@ -76,7 +77,7 @@ export function RibbonVerse({
         if (cancelled) return;
         setVerses(vs);
 
-        const ctx = await getVerses(db, { translation, bookId, chapter });
+        const ctx = await getChapterContext(db, translation, bookId, chapter);
         if (!cancelled) setContext(ctx);
 
         if (vs[0]) {

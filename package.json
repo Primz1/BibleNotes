@@ -45,6 +45,7 @@
   },
   "devDependencies": {
     "@expo/ngrok": "^4.1.3",
+    "@playwright/cli": "^0.1.18",
     "@react-native/jest-preset": "^0.86.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/jest": "^29.5.14",
@@ -66,7 +67,8 @@
     "fetch:bible-db": "node scripts/fetch-bible-db.mjs",
     "build:bible": "node scripts/build-bible-db.mjs",
     "build:interlinear": "node scripts/build-interlinear.mjs",
-    "check:contrast": "node scripts/check-contrast.mjs"
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "playwright-cli": "playwright-cli"
   },
   "private": true,
   "jest": {
@@ -78,7 +80,8 @@
       "/node_modules/",
       "/android/",
       "testDbAdapter\\.ts$",
-      "testAppDbAdapter\\.ts$"
+      "testAppDbAdapter\\.ts$",
+      "testCacheFsAdapter\\.ts$"
     ]
   }
 }

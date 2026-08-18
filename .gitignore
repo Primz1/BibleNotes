@@ -91,3 +91,6 @@ Thumbs.db
 # Python bytecode from the icon-generation scripts
 __pycache__/
 *.pyc
+
+# Playwright CLI session/runtime artifacts
+.playwright-cli/

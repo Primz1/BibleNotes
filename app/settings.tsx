@@ -328,6 +328,11 @@ export default function SettingsScreen() {
           )}
         </Section>
 
+        <Section label="Storage">
+          <Note>See what&apos;s using space and clear temporary files.</Note>
+          <TextAction label="Manage storage" onPress={() => router.push('/storage')} last />
+        </Section>
+
         <Section label="Transcription">
           <Note>
             Recording, transcription and scripture detection all run on this device. Audio never

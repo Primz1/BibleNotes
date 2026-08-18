@@ -2,13 +2,20 @@
 
 const FRIENDLY: { pattern: RegExp; message: string }[] = [
   { pattern: /network|fetch|timed?\s*out|offline/i, message: 'Check your connection and try again.' },
-  { pattern: /permission|denied|microphone/i, message: 'Permission is required for this action.' },
+  {
+    pattern: /database|sqlite|study\.db|topical study|topics table|local storage/i,
+    message: 'Couldn’t access local storage. Try restarting the app.',
+  },
+  {
+    pattern: /microphone|record audio|RECORD_AUDIO|speech recognition/i,
+    message: 'Permission is required for this action.',
+  },
   {
     pattern: /whisper|dev(elopment)?\s*build|expo go/i,
     message: 'Transcription needs the Church Notes development build.',
   },
   {
-    pattern: /database|sqlite|disk|storage/i,
+    pattern: /disk|storage/i,
     message: 'Couldn’t access local storage. Try restarting the app.',
   },
   {

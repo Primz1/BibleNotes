@@ -3,6 +3,7 @@
  * Keeps whisper.rn and expo-file-system Paths.document out of the web SSR graph.
  */
 import type { WhisperModelId } from '@/src/features/transcription/whisperModels';
+import { registerWhisperReleaser } from '@/src/lib/memory/whisperLifecycle';
 
 export type { WhisperModelId } from '@/src/features/transcription/whisperModels';
 export { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
@@ -41,3 +42,5 @@ export async function transcribeAudioFile(
 export async function releaseWhisper(): Promise<void> {
   // no-op
 }
+
+registerWhisperReleaser(releaseWhisper);

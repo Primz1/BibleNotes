@@ -24,6 +24,7 @@ import 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppErrorBoundary } from '@/src/components/AppErrorBoundary';
+import { BackgroundHousekeeping } from '@/src/components/BackgroundHousekeeping';
 import { initDatabase } from '@/src/database';
 import { setBibleDb } from '@/src/database/bible';
 import { setInterlinearDb } from '@/src/database/interlinear';
@@ -47,12 +48,6 @@ const navigationIntegration = Sentry.reactNavigationIntegration({
   enableTimeToInitialDisplay: !isRunningInExpoGo(),
 });
 
-// Sentry must never see note content, transcript text, or audio — only
-// whitelisted diagnostic keys are allowed through `extra`, and any
-// breadcrumb long enough to plausibly be free-text content is dropped.
-const SENTRY_EXTRA_ALLOWLIST = new Set(['screen', 'errorCode', 'dbVersion', 'phase']);
-const SENTRY_BREADCRUMB_MAX_LENGTH = 140;
-
 Sentry.init({
   dsn: process.env.EXPO_PUBLIC_SENTRY_DSN,
   environment: __DEV__ ? 'development' : 'production',
@@ -63,21 +58,6 @@ Sentry.init({
   replaysOnErrorSampleRate: 1.0,
   integrations: [navigationIntegration, Sentry.mobileReplayIntegration()],
   enableNativeFramesTracking: !isRunningInExpoGo(),
-  beforeSend(event) {
-    if (event.request) delete event.request.data;
-    if (event.extra) {
-      for (const key of Object.keys(event.extra)) {
-        if (!SENTRY_EXTRA_ALLOWLIST.has(key)) delete event.extra[key];
-      }
-    }
-    return event;
-  },
-  beforeBreadcrumb(breadcrumb) {
-    if (breadcrumb.message && breadcrumb.message.length > SENTRY_BREADCRUMB_MAX_LENGTH) {
-      return null;
-    }
-    return breadcrumb;
-  },
 });
 
 // whisper.rn → safe-buffer expects Node's Buffer
@@ -142,7 +122,6 @@ function RootLayout() {
   useEffect(() => {
     void hydrateTheme();
     void hydrateNoteUi();
-    // Reopens the Bible tab where it was last left, before it first mounts.
     void hydrateReaderPrefs();
   }, []);
 
@@ -153,7 +132,6 @@ function RootLayout() {
         await initDatabase();
         if (!cancelled) setAppDbReady(true);
       } catch (e) {
-        Sentry.captureException(e);
         if (!cancelled) {
           setDbError(e instanceof Error ? e.message : 'Database failed to open');
         }
@@ -169,6 +147,7 @@ function RootLayout() {
   // never gates the splash screen or app startup.
   useEffect(() => {
     if (!appDbReady) return;
+    void deleteSupersededBibleDbs();
     if (!isInterlinearDbDownloaded()) return;
     let cancelled = false;
     openInterlinearDbFile()
@@ -182,13 +161,6 @@ function RootLayout() {
       cancelled = true;
     };
   }, [appDbReady]);
-
-  // Reclaim the ~87 MB held by any previous version's extracted copy. Runs
-  // only once the current one is open, so it can never delete the file in use.
-  useEffect(() => {
-    if (!bibleDbReady) return;
-    void deleteSupersededBibleDbs();
-  }, [bibleDbReady]);
 
   // The bundled Bible database is ~87 MB and is copied out of assets on first
   // launch; keep the splash up until then or we flash a blank screen while
@@ -211,10 +183,9 @@ function RootLayout() {
           setAppDbReady(false);
           void initDatabase()
             .then(() => setAppDbReady(true))
-            .catch((e) => {
-              Sentry.captureException(e);
-              setDbError(e instanceof Error ? e.message : 'Database failed to open');
-            });
+            .catch((e) =>
+              setDbError(e instanceof Error ? e.message : 'Database failed to open')
+            );
         }}
       />
     );
@@ -231,6 +202,7 @@ function RootLayout() {
           <AppThemeProvider>
             <RootNav />
             <LexiconSheet />
+            <BackgroundHousekeeping />
           </AppThemeProvider>
         </BibleDbBridge>
       </SQLiteProvider>
@@ -289,6 +261,10 @@ function RootNav() {
         <Stack.Screen name="scripture-index" />
         <Stack.Screen
           name="settings"
+          options={{ presentation: 'modal', headerShown: false }}
+        />
+        <Stack.Screen
+          name="storage"
           options={{ presentation: 'modal', headerShown: false }}
         />
         <Stack.Screen name="legal/privacy" />

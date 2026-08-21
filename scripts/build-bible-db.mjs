@@ -811,6 +811,11 @@ function main() {
     -- it) but is carried anyway: every hot query filters on it, and without the
     -- column that meant joining verses purely to discriminate -- which is why the
     -- occurrence count in queries.ts ended up with no translation filter at all.
+    -- WITHOUT ROWID: the table is nothing but its primary key plus payload,
+    -- and is only ever read by that key or by the strongs index. Keeping the
+    -- rowid stored (verse_id, position) a second time in an implicit index,
+    -- which measured 22.2 MB on its own. Net saving after the strongs index
+    -- widens to carry the full key: 18.2 MB.
     CREATE TABLE verse_words (
       verse_id INTEGER NOT NULL,
       position INTEGER NOT NULL,
@@ -820,7 +825,7 @@ function main() {
       char_start INTEGER,
       char_end INTEGER,
       PRIMARY KEY (verse_id, position)
-    );
+    ) WITHOUT ROWID;
     CREATE TABLE cross_references (
       from_book INTEGER,
       from_chapter INTEGER,

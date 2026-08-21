@@ -19,8 +19,11 @@ import { deleteDatabaseAsync } from 'expo-sqlite';
  *      scrambled (Genesis 1:1 marked "God" as H8064, "heavens"); KJV re-sourced
  *      from CrossWire and tagged for the first time; `verse_words` gains
  *      `translation` and character offsets into `verses.text`.
+ * v4 — verse_words becomes WITHOUT ROWID. Same data, 18.2 MB smaller: the
+ *      implicit primary-key index was storing (verse_id, position) a second
+ *      time and measured 22.2 MB on its own.
  */
-export const BIBLE_DB_VERSION = 3;
+export const BIBLE_DB_VERSION = 4;
 
 export const BIBLE_DB_FILENAME = `bible-v${BIBLE_DB_VERSION}.db`;
 

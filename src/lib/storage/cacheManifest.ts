@@ -133,7 +133,12 @@ export const CACHE_CATEGORIES: CacheCategory[] = [
     description:
       'Live-capture WAVs and resampled audio for transcription jobs. Disposable once a job finishes; a note keeps the transcript text.',
     roots: () => present(whisperScratchDirUri()),
-    policy: { maxAgeMs: DAY, disposableWhenIdle: true },
+    // A day of grace so a transcription interrupted by a crash can still be
+    // recovered — but bounded, because capture is 16 kHz mono 16-bit PCM at
+    // ~1.9 MB a minute, or 115 MB an hour. Age alone let a couple of hours of
+    // recording sit as 200 MB of cache, which reads to a user as a leak.
+    // Oldest scratch past the cap is evicted first.
+    policy: { maxAgeMs: DAY, sizeCapBytes: 128 * 1024 * 1024, disposableWhenIdle: true },
     audioSensitive: true,
     active: true,
   },

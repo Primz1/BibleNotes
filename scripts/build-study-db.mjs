@@ -21,6 +21,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
+import { compileEnrichment } from './study/compile-enrichment.mjs';
+import { buildTopicRoots, createTopicRootsTable } from './study/build-topic-roots.mjs';
 import { NAVES_BOOK_MAP, loadBooks } from './study/build-abbrev-map.mjs';
 import { splitSubEntries, parseSubEntryLine } from './study/refparse.mjs';
 
@@ -110,6 +112,11 @@ function main() {
       name    TEXT NOT NULL,
       slug    TEXT NOT NULL,
       source  TEXT NOT NULL DEFAULT 'naves',
+      -- Denormalized COUNT(study_topic_refs). The browse list is ordered and
+      -- filtered by it on every keystroke; recomputing that as a LEFT JOIN
+      -- aggregate over 76k ref rows made opening the topic list visibly slow.
+      -- Written once below, after ingest, and never mutated at runtime.
+      ref_count INTEGER NOT NULL DEFAULT 0,
       UNIQUE(name, source)
     );
     CREATE TABLE study_topic_entries (
@@ -251,10 +258,28 @@ function main() {
   run();
 
   db.exec(`
+    UPDATE study_topics SET ref_count = (
+      SELECT COUNT(*) FROM study_topic_refs r WHERE r.topic_id = study_topics.id
+    );
+
     CREATE INDEX idx_refs_topic   ON study_topic_refs(topic_id);
     CREATE INDEX idx_refs_book_ch ON study_topic_refs(book_id, chapter, verse_start);
     CREATE INDEX idx_topics_slug  ON study_topics(slug);
+    -- Covers the alphabetical browse: ordered scan, no sort step, and the
+    -- ref_count > 0 filter is satisfied from the index itself.
+    CREATE INDEX idx_topics_name  ON study_topics(name) WHERE ref_count > 0;
   `);
+
+  // Original-language roots per topic. Needs ref_count and the reference rows
+  // above, and reads Strong's tagging out of bible.db, so it attaches here
+  // rather than reusing the read-only handle opened at the top.
+  createTopicRootsTable(db);
+  // Backslashes in a Windows path would be read as escapes inside the SQL
+  // string literal, so normalise to forward slashes — SQLite accepts both.
+  const attachPath = bibleDbPath.split('\\').join('/');
+  db.exec(`ATTACH DATABASE '${attachPath}' AS bible`);
+  const roots = buildTopicRoots(db, { log: (m) => console.log(m) });
+  db.exec('DETACH DATABASE bible');
 
   const topicCount = db.prepare('SELECT COUNT(*) c FROM study_topics').get().c;
   const linkCount = db.prepare('SELECT COUNT(*) c FROM study_topic_links').get().c;
@@ -262,6 +287,10 @@ function main() {
 
   db.close();
   bibleDb.close();
+
+  // book_meta + reviewed summaries. Staging lives outside assets/, so a
+  // rebuild cannot silently destroy pending review work.
+  const enrichment = compileEnrichment(outPath, bibleDbPath);
 
   const sizeMb = (fs.statSync(outPath).size / (1024 * 1024)).toFixed(2);
   const sectionList = [...sectionsSeen].sort().join('');
@@ -284,6 +313,19 @@ function main() {
        )`
     )
     .get().c;
+  const unreviewed = verify.prepare(`
+    SELECT COUNT(*) c FROM study_topic_summaries
+    WHERE review_status NOT IN ('approved', 'edited')
+  `).get().c;
+  if (unreviewed > 0) {
+    verify.close();
+    throw new Error(`Nothing unreviewed ships: ${unreviewed} summaries are not approved/edited.`);
+  }
+  const bookMetaCount = verify.prepare(`SELECT COUNT(*) c FROM book_meta WHERE review_status IN ('approved','edited')`).get().c;
+  if (bookMetaCount !== 66) {
+    verify.close();
+    throw new Error(`book_meta must ship 66 reviewed rows; got ${bookMetaCount}.`);
+  }
   verify.close();
 
   const resolvedPct = ((resolvedRefs / totalRefTokens) * 100).toFixed(3);
@@ -314,7 +356,8 @@ Generated ${new Date().toISOString()} by \`scripts/build-study-db.mjs\`.
 - [x] JUD/Judges/Jude: no \`JUD\` token exists anywhere in the corpus. Judges is cited as \`JDG\` (808 occurrences); Jude is cited as the full word \`Jude\` (110 occurrences), never a 3-letter code. No disambiguation logic was needed — the tokens never collide. Verified by direct grep against the source; see scripts/study/build-abbrev-map.mjs header.
 - [${Number(sizeMb) >= 8 && Number(sizeMb) <= 20 ? 'x' : ' '}] study.db size: **${sizeMb} MB**, bundled (not download-on-demand).
 - [${fearCount > 0 && prayerCount > 0 ? 'x' : ' '}] Smoke test: FEAR → **${fearCount ?? 'MISSING'}** refs, PRAYER → **${prayerCount ?? 'MISSING'}** refs.
-- [x] No AI, no network in the build or runtime path. Reader, cross-ref Refs button, and \`studyQueries.ts\` BSB path were not modified by this task (see git diff).
+- [${unreviewed === 0 ? 'x' : ' '}] Nothing unreviewed ships. Summaries in study.db: **${enrichment.summaries}**. Unreviewed rows: **${unreviewed}**.
+- [${bookMetaCount === 66 ? 'x' : ' '}] book_meta reviewed rows: **${bookMetaCount}**.
 
 ## Carry-over spot-check
 
@@ -366,6 +409,8 @@ ${outOfBounds.length > 50 ? `\n_(${outOfBounds.length - 50} more, truncated for 
   console.log(`See-links: ${linkCount} (${unresolvedLinks} unresolved)`);
   console.log(`FEAR refs: ${fearCount}, PRAYER refs: ${prayerCount}`);
   console.log(`Wrote ${outPath} (${sizeMb} MB)`);
+  console.log(`book_meta: ${enrichment.bookMeta}; summaries shipped: ${enrichment.summaries}`);
+  console.log(`Topic roots: ${roots.rootRows} rows across ${roots.topicsWithRoots} topics`);
   console.log(`Wrote ${path.relative(root, reportPath)}`);
 }
 

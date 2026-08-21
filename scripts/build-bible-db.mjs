@@ -5,9 +5,13 @@
  * Sources:
  * - WEB: getbible.net distribution (public domain)
  * - WEBBE: open-bibles eng-gb-webbe.usfx.xml (public domain)
- * - BSB: open-bibles eng-bsb.usfx.xml (public domain)
+ * - BSB: raw/bsb/full_strongs_usj — berean.bible interlinear USJ (public domain).
+ *        Text and Strong's tagging both come from here. eng-bsb.usfx.xml is
+ *        still fetched but supplies neither: its word tags are scrambled.
  * - ASV: open-bibles eng-asv.zefania.xml (public domain)
- * - KJV: thiagobodruk/bible en_kjv.json (public domain)
+ * - KJV: eng-kjv-crosswire.osis.xml — CrossWire's KJV module (public domain).
+ *        The only KJV carrying per-word Strong's tagging; text, tags and
+ *        red-letter are all taken from it together.
  * - Strong's: Open Scriptures dictionaries (CC-BY-SA)
  * - Cross-refs: curated OpenBible-style votes for popular passages
  *
@@ -17,6 +21,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import { extractVerseTokens, bookIdFromUsjFilename } from './lib/usj-words.mjs';
+import { parseCrossWireOsis } from './lib/osis-words.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
@@ -149,35 +155,6 @@ const CROSS_REFS = [
   [55, 1, 7, 23, 41, 10, 10, 80],
 ];
 
-/** Sample verse_words for John 3:16 (WEB) — tap-to-define demo. */
-const JOHN_316_WORDS = [
-  ['For', null],
-  ['God', 'G2316'],
-  ['so', null],
-  ['loved', 'G25'],
-  ['the', null],
-  ['world', 'G2889'],
-  ['that', null],
-  ['he', null],
-  ['gave', 'G1325'],
-  ['his', null],
-  ['one', null],
-  ['and', null],
-  ['only', 'G3439'],
-  ['Son', 'G5207'],
-  ['that', null],
-  ['whoever', null],
-  ['believes', 'G4100'],
-  ['in', null],
-  ['him', null],
-  ['should', null],
-  ['not', null],
-  ['perish', 'G622'],
-  ['but', null],
-  ['have', null],
-  ['eternal', 'G166'],
-  ['life', 'G2222'],
-];
 
 function parseStrongsJs(filePath, language) {
   if (!fs.existsSync(filePath)) return [];
@@ -408,40 +385,6 @@ function realignSpansByContent(donor, targetText) {
   return out.length ? out : null;
 }
 
-/** Tokenize a USFX verse fragment into display words + optional Strong's numbers. */
-function extractUsfxWords(fragment) {
-  // Drop notes, then remove every non-<w> tag so style/sfm attributes never
-  // leak as tokens (e.g. style="b", style="q2">And).
-  const stripped = fragment
-    .replace(/<f\b[\s\S]*?<\/f>/gi, ' ')
-    .replace(/<x\b[\s\S]*?<\/x>/gi, ' ')
-    .replace(/<note\b[\s\S]*?<\/note>/gi, ' ')
-    .replace(/<ref\b[\s\S]*?<\/ref>/gi, ' ')
-    .replace(/<\/?(?!w\b)[a-zA-Z][^>]*>/g, ' ');
-
-  const words = [];
-  let position = 0;
-  const re = /<w\b([^>]*)>([\s\S]*?)<\/w>|([^<]+)/gi;
-  let m;
-  while ((m = re.exec(stripped))) {
-    if (m[1] != null) {
-      const strongs = (m[1].match(/\bs="([HG]\d+)"/i) || [])[1]?.toUpperCase() ?? null;
-      const word = cleanInlineXml(m[2]);
-      if (!word) continue;
-      words.push({ position: position++, word, strongs_number: strongs });
-    } else {
-      const plain = cleanInlineXml(m[3] || '');
-      if (!plain) continue;
-      for (const token of plain.split(/\s+/)) {
-        if (!token) continue;
-        // Defensive: skip any residual attribute crumbs
-        if (/^(?:style|sfm|level|class|id)\s*=/i.test(token) || /[<>]/.test(token)) continue;
-        words.push({ position: position++, word: token, strongs_number: null });
-      }
-    }
-  }
-  return words;
-}
 
 /**
  * Parse Zefania XML → [{bookId, chapter, verse, text}]
@@ -476,9 +419,8 @@ function parseZefania(filePath) {
 
 /**
  * Parse USFX XML (canonical 66 only) → [{bookId, chapter, verse, text, words?}]
- * When `keepWords` is true, attaches per-token Strong's maps (used for BSB lexicon).
  */
-function parseUsfx(filePath, { keepWords = false } = {}) {
+function parseUsfx(filePath) {
   const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
   const verses = [];
   const bookRe = /<book\b([^>]*)>([\s\S]*?)<\/book>/gi;
@@ -508,7 +450,6 @@ function parseUsfx(filePath, { keepWords = false } = {}) {
         const text = cleanInlineXml(fragment);
         if (!verse || !text) continue;
         const row = { bookId, chapter, verse, text };
-        if (keepWords) row.words = extractUsfxWords(fragment);
 
         // Red-letter, when the source marks it. The equality check is the
         // safety net: offsets mean nothing unless the tracking parse produced
@@ -721,6 +662,37 @@ function parseUsfmWithWj(dir) {
   return out;
 }
 
+/**
+ * BSB verses and their Strong's tagging, read from the Berean interlinear USJ.
+ *
+ * This replaced `parseUsfx(..., { keepWords: true })` over eng-bsb.usfx.xml,
+ * whose tags are scrambled: it marks "God" in Genesis 1:1 as H8064 ("heavens")
+ * and never uses H430 at all. Because every bogus tag still names a real
+ * lexicon entry, no structural check caught it for the life of the feature --
+ * only the hand-verified pairings in verify-strongs-coverage.mjs did.
+ *
+ * Taking text and tags from one file is the point. It also puts BSB's text on
+ * release v5.4, matching the interlinear and the red-letter donor; previously
+ * the text alone was off-cycle, which is why the donor's offsets so often
+ * failed to line up.
+ */
+function parseBsbUsj(dir) {
+  const rows = [];
+  for (const file of fs.readdirSync(dir).sort()) {
+    if (!file.endsWith('.usj')) continue;
+    const bookId = bookIdFromUsjFilename(file);
+    if (!bookId) continue;
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    for (const [key, entry] of extractVerseTokens(doc)) {
+      const [chapter, verse] = key.split(':').map(Number);
+      if (!chapter || !verse || !entry.text) continue;
+      rows.push({ bookId, chapter, verse, text: entry.text, words: entry.words });
+    }
+  }
+  rows.sort((a, b) => a.bookId - b.bookId || a.chapter - b.chapter || a.verse - b.verse);
+  return rows;
+}
+
 function insertTranslation(insertVerse, insertWord, counter, code, rows, insertRed, source) {
   let count = 0;
   let redCount = 0;
@@ -731,8 +703,16 @@ function insertTranslation(insertVerse, insertWord, counter, code, rows, insertR
     insertVerse.run(verseId, code, row.bookId, row.chapter, row.verse, row.text);
     count++;
     if (row.words?.length && insertWord) {
-      for (const w of row.words) {
-        insertWord.run(verseId, w.position, w.word, w.strongs_number);
+      for (const [i, w] of row.words.entries()) {
+        insertWord.run(
+          verseId,
+          w.position ?? i,
+          w.word,
+          w.strongs_number ?? null,
+          code,
+          w.char_start ?? null,
+          w.char_end ?? null
+        );
         wordCount++;
         if (w.strongs_number) taggedCount++;
       }
@@ -768,9 +748,14 @@ function main() {
     process.exit(1);
   }
 
-  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+  // Build to a sibling file and rename at the end. Dropping the real database
+  // first meant a mid-build failure left no bible.db at all -- and nothing
+  // downstream can run without one, since build-study-db.mjs reads it. It also
+  // lets the build finish while something else still holds the old file open.
+  const tmpPath = `${outPath}.tmp`;
+  if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
 
-  const db = new Database(outPath);
+  const db = new Database(tmpPath);
   db.pragma('journal_mode = OFF');
   db.pragma('synchronous = OFF');
 
@@ -816,11 +801,24 @@ function main() {
       definition TEXT,
       language TEXT
     );
+    -- Per-word Strong's tags. Annotation over verses.text, not a second copy of
+    -- it: char_start/char_end are a half-open range into that verse's text, the
+    -- same representation red_letter_spans uses. Keeping a separate token stream
+    -- is what let BSB's text and tagging drift apart unnoticed, and what made the
+    -- renderer prefer a stream that carried no red-letter.
+    --
+    -- The translation column is redundant with verse_id (verses.id determines
+    -- it) but is carried anyway: every hot query filters on it, and without the
+    -- column that meant joining verses purely to discriminate -- which is why the
+    -- occurrence count in queries.ts ended up with no translation filter at all.
     CREATE TABLE verse_words (
       verse_id INTEGER NOT NULL,
       position INTEGER NOT NULL,
       word TEXT NOT NULL,
       strongs_number TEXT,
+      translation TEXT NOT NULL,
+      char_start INTEGER,
+      char_end INTEGER,
       PRIMARY KEY (verse_id, position)
     );
     CREATE TABLE cross_references (
@@ -842,7 +840,9 @@ function main() {
     `INSERT INTO verses (id, translation, book_id, chapter, verse, text) VALUES (?, ?, ?, ?, ?, ?)`
   );
   const insertWord = db.prepare(
-    `INSERT INTO verse_words (verse_id, position, word, strongs_number) VALUES (?, ?, ?, ?)`
+    `INSERT INTO verse_words
+       (verse_id, position, word, strongs_number, translation, char_start, char_end)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
   const insertRed = db.prepare(
     `INSERT OR REPLACE INTO red_letter_spans
@@ -883,18 +883,17 @@ function main() {
       console.warn('eng-gb-webbe.usfx.xml missing — skipping WEBBE');
     }
 
-    const bsbPath = path.join(sourceDir, 'eng-bsb.usfx.xml');
-    if (fs.existsSync(bsbPath)) {
-      const bsbRows = parseUsfx(bsbPath, { keepWords: true });
+    const bsbUsjDir = path.join(root, 'raw', 'bsb', 'full_strongs_usj');
+    if (fs.existsSync(bsbUsjDir)) {
+      const bsbRows = parseBsbUsj(bsbUsjDir);
 
-      // BSB's verse text stays on the USFX edition — it is what the Strong's
-      // and interlinear alignment is built against, and swapping it would put
-      // the whole lexicon feature at risk. The USFM edition is used purely as
-      // a red-letter donor: the two editions share references exactly, but
-      // their text matches byte-for-byte in only ~86% of verses, so spans are
-      // lifted only where the text is identical and the rest fall back to
-      // whole-verse marking. Worst case is a verse fully red instead of
-      // partly — never red ink on the wrong words.
+      // Text and tagging both come from the USJ now, so the USFM edition is
+      // used purely as a red-letter donor. Both are release v5.4, so the
+      // editions should agree far more often than when the text came from the
+      // older USFX snapshot -- watch the `exact` count below. Spans are still
+      // lifted only where the text matches, with the rest re-located by
+      // content or dropped: worst case is a verse missing red, never red ink
+      // on the wrong words.
       const bsbWj = parseUsfmWithWj(path.join(sourceDir, 'bsb_usfm'));
       let lifted = 0;
       let realigned = 0;
@@ -944,7 +943,7 @@ function main() {
         'usfm:wj'
       );
     } else {
-      console.warn('eng-bsb.usfx.xml missing — skipping BSB');
+      console.warn('raw/bsb/full_strongs_usj missing — skipping BSB');
     }
 
     const asvPath = path.join(sourceDir, 'eng-asv.zefania.xml');
@@ -957,23 +956,28 @@ function main() {
       console.warn('eng-asv.zefania.xml missing — skipping ASV');
     }
 
-    // KJV now comes from OSIS rather than the plain JSON. Two reasons: the
-    // JSON has no words-of-Christ markup, and its `{supplied}` braces were
-    // being stripped along with the words inside them — leaving ungrammatical
-    // text like "and darkness upon the face of the deep" in ~46% of verses.
-    const kjvPath = path.join(sourceDir, 'eng-kjv.osis.xml');
+    // KJV comes from CrossWire's own module, which is the only public-domain
+    // KJV carrying per-word Strong's tagging. Text, tagging and red-letter are
+    // all read from that one file: the tags describe *its* wording, and
+    // aligning them onto the eBible edition we shipped before would have meant
+    // guessing — the same mistake that left BSB's tagging scrambled.
+    //
+    // Its red-letter is a container <q who="Jesus">…</q> spanning up to 48
+    // verses, not eBible's per-verse milestone pair, so parseOsis cannot read
+    // it; parseCrossWireOsis tracks the depth across verse boundaries instead.
+    const kjvPath = path.join(sourceDir, 'eng-kjv-crosswire.osis.xml');
     if (fs.existsSync(kjvPath)) {
       insertTranslation(
         insertVerse,
-        null,
+        insertWord,
         counter,
         'KJV',
-        parseOsis(kjvPath),
+        parseCrossWireOsis(fs.readFileSync(kjvPath, 'utf8')),
         insertRed,
         'osis:q-jesus'
       );
     } else {
-      console.warn('eng-kjv.osis.xml missing — skipping KJV');
+      console.warn('eng-kjv-crosswire.osis.xml missing — skipping KJV');
     }
 
     const hebrew = parseStrongsJs(path.join(sourceDir, 'strongs-hebrew.json'), 'hebrew');
@@ -992,19 +996,6 @@ function main() {
     );
     for (const row of CROSS_REFS) insertXref.run(...row);
     console.log(`Cross-refs: ${CROSS_REFS.length}`);
-
-    const john316 = db
-      .prepare(`SELECT id FROM verses WHERE translation='WEB' AND book_id=43 AND chapter=3 AND verse=16`)
-      .get();
-    if (john316) {
-      const insertWord = db.prepare(
-        `INSERT INTO verse_words (verse_id, position, word, strongs_number) VALUES (?, ?, ?, ?)`
-      );
-      JOHN_316_WORDS.forEach(([word, strongs], i) => {
-        insertWord.run(john316.id, i, word, strongs);
-      });
-      console.log(`Tagged John 3:16 with ${JOHN_316_WORDS.length} words`);
-    }
   });
 
   insertMany();
@@ -1017,13 +1008,115 @@ function main() {
       content_rowid='id'
     );
     INSERT INTO verses_fts(rowid, text) SELECT id, text FROM verses;
-    CREATE INDEX idx_verse_words_strongs ON verse_words(strongs_number);
+    CREATE INDEX idx_verse_words_strongs ON verse_words(strongs_number, translation);
     CREATE INDEX idx_verses_lookup ON verses(translation, book_id, chapter, verse);
   `);
 
+  verifyBuild(db);
   db.close();
-  const sizeMb = (fs.statSync(outPath).size / (1024 * 1024)).toFixed(2);
-  console.log(`Wrote ${outPath} (${sizeMb} MB)`);
+
+  const sizeMb = (fs.statSync(tmpPath).size / (1024 * 1024)).toFixed(2);
+  try {
+    if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+    fs.renameSync(tmpPath, outPath);
+    console.log(`Wrote ${outPath} (${sizeMb} MB)`);
+  } catch (err) {
+    if (err.code === 'EBUSY' || err.code === 'EPERM') {
+      console.error(
+        `\nBuild finished (${sizeMb} MB) but ${path.basename(outPath)} is open in another ` +
+          `process, so it could not be replaced.\nThe new database is at ${tmpPath} — close ` +
+          `whatever holds the old one and rename it into place.`
+      );
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Read the finished database back and refuse to ship a broken one.
+ *
+ * The spot-checks matter more than everything above them. BSB shipped scrambled
+ * tagging for the life of the feature while every structural check passed:
+ * 630,012 tags, zero unresolved, 100% of verses re-spelling correctly from
+ * their token stream — and "God" in Genesis 1:1 tagged H8064, "heavens".
+ * Only a table of pairings somebody actually looked up catches that.
+ */
+function verifyBuild(db) {
+  const problems = [];
+  const check = (label, sql, want = 0) => {
+    const got = db.prepare(sql).get().c;
+    const ok = got === want;
+    console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}: ${got.toLocaleString()}`);
+    if (!ok) problems.push(`${label} = ${got}, expected ${want}`);
+  };
+
+  console.log('\nVerifying…');
+  check('orphan verse_words', `SELECT COUNT(*) c FROM verse_words vw
+      LEFT JOIN verses v ON v.id = vw.verse_id WHERE v.id IS NULL`);
+  check('translation skew', `SELECT COUNT(*) c FROM verse_words vw
+      JOIN verses v ON v.id = vw.verse_id WHERE vw.translation <> v.translation`);
+  check("malformed Strong's numbers", `SELECT COUNT(*) c FROM verse_words
+      WHERE strongs_number IS NOT NULL AND strongs_number NOT GLOB '[HG]*'`);
+  check('tags with no lexicon entry', `SELECT COUNT(*) c FROM verse_words vw
+      LEFT JOIN strongs s ON s.number = vw.strongs_number
+      WHERE vw.strongs_number IS NOT NULL AND s.number IS NULL`);
+  check('punctuation-only tokens', `SELECT COUNT(*) c FROM verse_words
+      WHERE word NOT GLOB '*[A-Za-z0-9]*'`);
+  check('char offsets that do not match their word', `SELECT COUNT(*) c
+      FROM verse_words vw JOIN verses v ON v.id = vw.verse_id
+      WHERE vw.char_start IS NOT NULL
+        AND SUBSTR(v.text, vw.char_start + 1, vw.char_end - vw.char_start) <> vw.word`);
+  check('unexpected tagged translations', `SELECT COUNT(*) c FROM (
+      SELECT DISTINCT translation t FROM verse_words) WHERE t NOT IN ('BSB','KJV')`);
+
+  for (const [tr, expected] of [['KJV', 31102], ['BSB', 31086]]) {
+    const got = db.prepare('SELECT COUNT(*) c FROM verses WHERE translation = ?').get(tr).c;
+    const ok = got === expected;
+    console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${tr} verses: ${got.toLocaleString()}`);
+    if (!ok) problems.push(`${tr} verse count ${got}, expected ${expected}`);
+  }
+
+  const kjvRed = db
+    .prepare(`SELECT COUNT(*) c FROM red_letter_spans WHERE translation = 'KJV'`)
+    .get().c;
+  console.log(`  ${kjvRed >= 2000 ? 'ok  ' : 'FAIL'} KJV red-letter verses: ${kjvRed.toLocaleString()}`);
+  if (kjvRed < 2000) problems.push(`KJV red-letter ${kjvRed}, expected >= 2000`);
+
+  // Hand-verified pairings. Per translation, because the KJV says "charity
+  // suffereth long" where BSB says "love is patient" — the same Greek, a
+  // different English word, and a shared table would fail on the wording.
+  const SPOT = {
+    BSB: [[1, 1, 1, 'God', 'H430'], [1, 1, 1, 'created', 'H1254'], [43, 3, 16, 'loved', 'G25'],
+          [43, 3, 16, 'world', 'G2889'], [43, 1, 1, 'Word', 'G3056'], [19, 23, 1, 'LORD', 'H3068'],
+          [19, 23, 1, 'shepherd', 'H7462'], [46, 13, 4, 'patient', 'G3114']],
+    KJV: [[1, 1, 1, 'God', 'H430'], [1, 1, 1, 'created', 'H1254'], [43, 3, 16, 'loved', 'G25'],
+          [43, 3, 16, 'world', 'G2889'], [43, 1, 1, 'Word', 'G3056'], [19, 23, 1, 'Lord', 'H3068'],
+          [19, 23, 1, 'shepherd', 'H7462'], [46, 13, 4, 'suffereth', 'G3114'],
+          [46, 13, 4, 'Charity', 'G26']],
+  };
+  const lookup = db.prepare(`SELECT vw.strongs_number n FROM verse_words vw
+      JOIN verses v ON v.id = vw.verse_id
+     WHERE v.translation = ? AND v.book_id = ? AND v.chapter = ? AND v.verse = ?
+       AND LOWER(vw.word) = LOWER(?)`);
+  for (const [tr, pairs] of Object.entries(SPOT)) {
+    for (const [book, chapter, verse, word, want] of pairs) {
+      const got = lookup.all(tr, book, chapter, verse, word).map((r) => r.n);
+      const ok = got.includes(want);
+      console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${tr} ${word} = ${want}${ok ? '' : ` (got ${got.join('/') || 'no such word'})`}`);
+      if (!ok) problems.push(`${tr} ${word} expected ${want}, got ${got.join('/') || 'nothing'}`);
+    }
+  }
+
+  const integrity = db.pragma('integrity_check', { simple: true });
+  console.log(`  ${integrity === 'ok' ? 'ok  ' : 'FAIL'} integrity_check: ${integrity}`);
+  if (integrity !== 'ok') problems.push(`integrity_check ${integrity}`);
+
+  if (problems.length) {
+    throw new Error(`Refusing to ship a broken database:\n  - ${problems.join('\n  - ')}`);
+  }
+  console.log('  all checks passed');
 }
 
 main();

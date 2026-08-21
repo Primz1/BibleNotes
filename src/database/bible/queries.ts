@@ -31,6 +31,16 @@ export type VerseWord = {
   strongs_number: string | null;
 };
 
+/** One row of the Words browse list. Deliberately narrow: 14,197 of these load at once. */
+export type StrongsBrowseEntry = {
+  number: string;
+  lemma: string | null;
+  transliteration: string | null;
+  /** First clause of the Strong's definition, enough to recognise the word by. */
+  gloss: string | null;
+  language: string | null;
+};
+
 export type CrossRefRow = {
   to_book: number;
   to_chapter: number;
@@ -355,5 +365,30 @@ export async function getCrossReferences(
      WHERE from_book = ? AND from_chapter = ? AND from_verse = ?
      ORDER BY votes DESC`,
     [bookId, chapter, verse]
+  );
+}
+
+/**
+ * Every Strong's entry, for the alphabetical Words browse.
+ *
+ * One query of 14,197 narrow rows rather than paging: the table is small, it
+ * never changes at runtime, and the caller sorts and buckets it once. Only the
+ * leading clause of each definition is taken -- the full text runs to several
+ * hundred characters and the browse row shows a single line.
+ */
+export async function listStrongsForBrowse(db: SQLiteDatabase): Promise<StrongsBrowseEntry[]> {
+  return db.getAllAsync<StrongsBrowseEntry>(
+    `SELECT number,
+            lemma,
+            transliteration,
+            language,
+            TRIM(
+              CASE
+                WHEN INSTR(definition, ' — ') > 0
+                  THEN SUBSTR(definition, 1, INSTR(definition, ' — ') - 1)
+                ELSE definition
+              END
+            ) AS gloss
+       FROM strongs`
   );
 }

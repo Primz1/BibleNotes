@@ -57,6 +57,10 @@ assets/bible/*.xml
 assets/bible/web-*.json
 dist-check/
 
+# Study enrichment staging (pending reviews; never ships)
+data/study-staging.db
+data/study-summary-last-run.json
+
 # Runtime/user-generated media
 *.wav
 *.m4a
@@ -94,3 +98,8 @@ __pycache__/
 
 # Playwright CLI session/runtime artifacts
 .playwright-cli/
+
+# Debug dumps from the summary generator: raw model output on a parse failure.
+data/bad-json-*.txt
+data/study-summary-run-log.txt
+data/study-summary-last-run.json

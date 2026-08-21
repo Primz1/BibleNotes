@@ -15,8 +15,12 @@ import { deleteDatabaseAsync } from 'expo-sqlite';
  * while the device kept reading the old extracted copy.
  *
  * v2 — adds `red_letter_spans`; WEB and KJV re-sourced from USFX/OSIS.
+ * v3 — BSB tagging rebuilt from the Berean USJ after the old USFX tags proved
+ *      scrambled (Genesis 1:1 marked "God" as H8064, "heavens"); KJV re-sourced
+ *      from CrossWire and tagged for the first time; `verse_words` gains
+ *      `translation` and character offsets into `verses.text`.
  */
-export const BIBLE_DB_VERSION = 2;
+export const BIBLE_DB_VERSION = 3;
 
 export const BIBLE_DB_FILENAME = `bible-v${BIBLE_DB_VERSION}.db`;
 

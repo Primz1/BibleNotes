@@ -52,6 +52,19 @@ const BIBLE_SOURCES = [
     sha256: 'eeeae647fc28360ce47f9c0d5cc3b397b7fdd9913fe53dc9f44eb6deee50e253',
   },
   {
+    // The only public-domain KJV carrying per-word Strong's tagging. The eBible
+    // OSIS above has none at all — zero <w> elements — which is why KJV shipped
+    // untagged. CrossWire moved this to GitLab in 2023; pinned to the last
+    // commit (2023-07-26) because the repo carries no tags.
+    //
+    // Its text, tagging and red-letter are taken together on purpose: the tags
+    // describe the words of *this* digitization, and aligning them onto eBible's
+    // would mean guessing, which is exactly how BSB's tagging got scrambled.
+    name: 'eng-kjv-crosswire.osis.xml',
+    url: 'https://gitlab.com/crosswire-bible-society/kjv/-/raw/d490be7e34762deb2c76cb2c1306d4808e27890d/kjv.osis.xml',
+    sha256: '4bcbfe45722fca396adbeac9c81025bbb173cb1e30296da90864f0400cb0e3f5',
+  },
+  {
     name: 'strongs-greek.json',
     url: 'https://raw.githubusercontent.com/openscriptures/strongs/0acd2f251c2d35ff8db2dece4e0593979d3ac223/greek/strongs-greek-dictionary.js',
     sha256: '7624ee738ae47e80f1a352223e28a26d011c9cd4898822cee52f47a010c04efd',

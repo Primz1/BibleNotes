@@ -18,6 +18,14 @@ export function isModelDownloaded(_modelId: WhisperModelId): boolean {
   return false;
 }
 
+export function whisperModelSizeLabel(_modelId: WhisperModelId): string {
+  return '';
+}
+
+export function deleteWhisperModel(_modelId: WhisperModelId): void {
+  // No local models on web.
+}
+
 export function isWhisperNativeAvailable(): boolean {
   return false;
 }

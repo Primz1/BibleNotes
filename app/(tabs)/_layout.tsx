@@ -14,6 +14,11 @@ export default function TabLayout() {
 
   return (
     <Tabs
+      // Back returns to the tab you came from, not to Notes. React Navigation
+      // defaults to 'firstRoute', which made every back gesture — from Bible,
+      // from Study, from anywhere — jump to the first tab instead of undoing
+      // the last move.
+      backBehavior="history"
       // Honor the device's gesture bar / 3-button nav inset.
       safeAreaInsets={{ bottom: insets.bottom, top: 0, left: 0, right: 0 }}
       screenOptions={{

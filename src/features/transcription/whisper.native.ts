@@ -62,6 +62,29 @@ export function isModelDownloaded(modelId: WhisperModelId): boolean {
   }
 }
 
+/** Size on disk of a downloaded model, for the settings row. */
+export function whisperModelSizeLabel(modelId: WhisperModelId): string {
+  try {
+    const size = getModelFile(modelId).size ?? 0;
+    return size > 0 ? `${(size / (1024 * 1024)).toFixed(0)} MB` : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Remove a downloaded model to reclaim space. Safe to call for a model that
+ * was never downloaded.
+ */
+export function deleteWhisperModel(modelId: WhisperModelId): void {
+  try {
+    const file = getModelFile(modelId);
+    if (file.exists) file.delete();
+  } catch {
+    // Nothing to reclaim.
+  }
+}
+
 export function isWhisperNativeAvailable(): boolean {
   if (Platform.OS === 'web') return false;
   try {

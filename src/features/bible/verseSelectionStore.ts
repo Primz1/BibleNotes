@@ -21,6 +21,8 @@ type VerseSelectionState = {
   verses: Set<number>;
 
   toggle: (bookId: number, chapter: number, verse: number) => void;
+  /** Replace the selection with exactly one verse (used by Open-in-reader jumps). */
+  selectOnly: (bookId: number, chapter: number, verse: number) => void;
   /** Drop the selection if the reader has moved to a different chapter. */
   syncChapter: (bookId: number, chapter: number) => void;
   clear: () => void;
@@ -46,6 +48,10 @@ export const useVerseSelectionStore = create<VerseSelectionState>((set, get) => 
       chapter: next.size ? chapter : null,
       verses: next,
     });
+  },
+
+  selectOnly: (bookId, chapter, verse) => {
+    set({ bookId, chapter, verses: new Set([verse]) });
   },
 
   syncChapter: (bookId, chapter) => {

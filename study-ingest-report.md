@@ -1,6 +1,6 @@
 # Nave's Topical Bible — ingest report
 
-Generated 2026-08-18T17:27:08.150Z by `scripts/build-study-db.mjs`.
+Generated 2026-08-20T16:30:01.263Z by `scripts/build-study-db.mjs`.
 
 ## Source
 - File: `data/sources/NavesTopicalDictionary.csv`
@@ -17,9 +17,10 @@ Generated 2026-08-18T17:27:08.150Z by `scripts/build-study-db.mjs`.
 - [x] Zero silent drops — unparsed tokens: **2647**, out-of-bounds: **5** (both listed below; 0 is a valid, reported answer).
 - [x] Every `study_topic_refs` row has non-null `origin`, `confidence`, `source_ref`, `testament` (enforced by NOT NULL columns + the insert above; no row is written otherwise).
 - [x] JUD/Judges/Jude: no `JUD` token exists anywhere in the corpus. Judges is cited as `JDG` (808 occurrences); Jude is cited as the full word `Jude` (110 occurrences), never a 3-letter code. No disambiguation logic was needed — the tokens never collide. Verified by direct grep against the source; see scripts/study/build-abbrev-map.mjs header.
-- [x] study.db size: **8.25 MB**, bundled (not download-on-demand).
+- [x] study.db size: **10.07 MB**, bundled (not download-on-demand).
 - [x] Smoke test: FEAR → **238** refs, PRAYER → **711** refs.
-- [x] No AI, no network in the build or runtime path. Reader, cross-ref Refs button, and `studyQueries.ts` BSB path were not modified by this task (see git diff).
+- [x] Nothing unreviewed ships. Summaries in study.db: **0**. Unreviewed rows: **0**.
+- [x] book_meta reviewed rows: **66**.
 
 ## Carry-over spot-check
 
@@ -116,4 +117,4 @@ First-token-bare-with-nothing-to-inherit count: **1**.
 - Topics: 5319
 - Sub-entries: 29006
 - Resolved reference rows: 76285
-- study.db size: 8.25 MB
+- study.db size: 10.07 MB

@@ -24,11 +24,19 @@ import { useBibleStore } from '@/src/features/bible/store';
 import {
   getTranslation,
   supportsRedLetter,
-  TRANSLATIONS,
 } from '@/src/features/bible/translations';
 import { useReaderPrefsStore } from '@/src/features/bible/readerPrefs';
 import { useSettingsStore } from '@/src/features/settings/store';
-import { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
+import {
+  WHISPER_MODELS,
+  type WhisperModelId,
+} from '@/src/features/transcription/whisperModels';
+import {
+  deleteWhisperModel,
+  ensureWhisperModel,
+  isModelDownloaded,
+  whisperModelSizeLabel,
+} from '@/src/features/transcription/whisper';
 import type { ThemePreference } from '@/src/types/models';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
@@ -53,23 +61,6 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
       </Text>
       {children}
     </View>
-  );
-}
-
-/** Explanatory copy under a heading. */
-function Note({ children }: { children: ReactNode }) {
-  const { colors } = useTheme();
-  return (
-    <Text
-      style={{
-        color: colors.inkMuted,
-        fontFamily: fonts.ui,
-        fontSize: 13,
-        lineHeight: 19,
-        marginBottom: space[3],
-      }}>
-      {children}
-    </Text>
   );
 }
 
@@ -174,7 +165,6 @@ export default function SettingsScreen() {
   const whisperModel = useSettingsStore((s) => s.whisperModel);
   const setWhisperModel = useSettingsStore((s) => s.setWhisperModel);
   const translation = useBibleStore((s) => s.translation);
-  const setTranslation = useBibleStore((s) => s.setTranslation);
   const redLetterEnabled = useReaderPrefsStore((s) => s.redLetterEnabled);
   const setRedLetterEnabled = useReaderPrefsStore((s) => s.setRedLetterEnabled);
   // A hidden capability rather than a dead switch: ASV has no source data.
@@ -185,6 +175,62 @@ export default function SettingsScreen() {
   );
   const [interlinearProgress, setInterlinearProgress] =
     useState<InterlinearDownloadProgress | null>(null);
+
+  /** Size label per downloaded model; absent means not on disk. */
+  const [modelState, setModelState] = useState<Partial<Record<WhisperModelId, string>>>(() => {
+    const out: Partial<Record<WhisperModelId, string>> = {};
+    for (const m of WHISPER_MODELS) {
+      if (isModelDownloaded(m.id)) out[m.id] = whisperModelSizeLabel(m.id);
+    }
+    return out;
+  });
+  const [modelBusy, setModelBusy] = useState<WhisperModelId | null>(null);
+  const [modelProgress, setModelProgress] = useState('Downloading…');
+
+  const refreshModelState = () => {
+    const out: Partial<Record<WhisperModelId, string>> = {};
+    for (const m of WHISPER_MODELS) {
+      if (isModelDownloaded(m.id)) out[m.id] = whisperModelSizeLabel(m.id);
+    }
+    setModelState(out);
+  };
+
+  const downloadModel = async (id: WhisperModelId) => {
+    setModelBusy(id);
+    setModelProgress('Downloading…');
+    try {
+      await ensureWhisperModel(id, (p) => {
+        setModelProgress(
+          p.phase === 'downloading' && p.progress > 0
+            ? `Downloading… ${p.progress}%`
+            : (p.message ?? 'Downloading…')
+        );
+      });
+      refreshModelState();
+    } catch (e) {
+      if (__DEV__) console.error(e);
+      Alert.alert(
+        'Speech model',
+        userFacingError(e, 'Couldn’t download that model. Check your connection and try again.')
+      );
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const removeModel = (id: WhisperModelId) => {
+    Alert.alert('Remove this model?', 'You can download it again any time.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          deleteWhisperModel(id);
+          refreshModelState();
+        },
+      },
+    ]);
+  };
 
   const downloadInterlinear = async () => {
     setInterlinearProgress({ phase: 'downloading', progress: 0 });
@@ -257,23 +303,6 @@ export default function SettingsScreen() {
           </View>
         </Section>
 
-        <Section label="Translation">
-          <Note>
-            Public-domain texts only. Copyrighted editions (CSB, ESV, NIV…) need a publisher
-            licence.
-          </Note>
-          {TRANSLATIONS.map((t, i) => (
-            <Row
-              key={t.id}
-              title={t.shortName}
-              description={`${t.name} · ${t.blurb}`}
-              active={translation === t.id}
-              last={i === TRANSLATIONS.length - 1}
-              onPress={() => setTranslation(t.id)}
-            />
-          ))}
-        </Section>
-
         <Section label="Reading">
           <Row
             title="Red letter"
@@ -290,10 +319,6 @@ export default function SettingsScreen() {
         </Section>
 
         <Section label="Study data">
-          <Note>
-            Interlinear Greek and Hebrew, glosses, and Strong’s numbers for every verse. Optional —
-            about 90 MB, downloaded once, then works offline.
-          </Note>
           {interlinearProgress ? (
             <View style={styles.row}>
               <View style={styles.rowBody}>
@@ -329,33 +354,48 @@ export default function SettingsScreen() {
         </Section>
 
         <Section label="Storage">
-          <Note>See what&apos;s using space and clear temporary files.</Note>
           <TextAction label="Manage storage" onPress={() => router.push('/storage')} last />
         </Section>
 
         <Section label="Transcription">
-          <Note>
-            Recording, transcription and scripture detection all run on this device. Audio never
-            leaves your phone. The model downloads on first use and needs a development or EAS
-            build — Expo Go can’t run it.
-          </Note>
-          {WHISPER_MODELS.map((m, i) => (
-            <Row
-              key={m.id}
-              title={m.label}
-              description={m.blurb}
-              active={whisperModel === m.id}
-              last={i === WHISPER_MODELS.length - 1}
-              onPress={() => setWhisperModel(m.id)}
-            />
-          ))}
+          {WHISPER_MODELS.map((m, i) => {
+            const downloaded = !!modelState[m.id];
+            const busy = modelBusy === m.id;
+            const last = i === WHISPER_MODELS.length - 1;
+            return (
+              <View key={m.id}>
+                <Row
+                  title={m.label}
+                  description={
+                    busy
+                      ? modelProgress
+                      : downloaded
+                        ? `${m.blurb} · ${modelState[m.id]}`
+                        : `${m.blurb} · not downloaded`
+                  }
+                  active={whisperModel === m.id}
+                  last={last && !downloaded && !busy}
+                  onPress={() => setWhisperModel(m.id)}
+                />
+                {busy ? null : downloaded ? (
+                  <TextAction
+                    label="Remove download"
+                    onPress={() => removeModel(m.id)}
+                    last={last}
+                  />
+                ) : (
+                  <TextAction
+                    label={`Download ${m.label}`}
+                    onPress={() => void downloadModel(m.id)}
+                    last={last}
+                  />
+                )}
+              </View>
+            );
+          })}
         </Section>
 
         <Section label="About">
-          <Note>
-            Offline-first notes for sermons and study. Everything stays on this device — there is no
-            account and no cloud sync.
-          </Note>
           {(
             [
               { label: 'Privacy Policy', href: '/legal/privacy' },

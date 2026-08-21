@@ -10,6 +10,46 @@ function themeFile(): File {
   return new File(Paths.document, 'settings-theme.json');
 }
 
+/**
+ * Persisted alongside the theme rather than in it, so an older build reading
+ * the theme file still finds what it expects.
+ *
+ * The transcription model needs to survive a restart: without this it reset to
+ * `base.en` every launch, so choosing Small looked like the setting simply
+ * refused to change.
+ */
+function whisperFile(): File {
+  return new File(Paths.document, 'settings-whisper.json');
+}
+
+function isWhisperModelId(value: unknown): value is WhisperModelId {
+  return value === 'tiny.en' || value === 'base.en' || value === 'small.en';
+}
+
+async function writeStoredWhisperModel(whisperModel: WhisperModelId): Promise<void> {
+  try {
+    const file = whisperFile();
+    if (!file.exists) file.create({ intermediates: true, overwrite: true });
+    file.write(JSON.stringify({ whisperModel }));
+  } catch {
+    // A lost preference is not worth surfacing.
+  }
+}
+
+/** Load the saved transcription model once at launch. */
+export async function hydrateWhisperModel(): Promise<void> {
+  try {
+    const file = whisperFile();
+    if (!file.exists) return;
+    const parsed = JSON.parse(await file.text()) as { whisperModel?: unknown };
+    if (isWhisperModelId(parsed.whisperModel)) {
+      useSettingsStore.setState({ whisperModel: parsed.whisperModel });
+    }
+  } catch {
+    // Fall back to the default.
+  }
+}
+
 function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'light' || value === 'dark' || value === 'auto';
 }
@@ -78,5 +118,8 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   hydrateTheme: () => hydrateTheme(),
 
   whisperModel: 'base.en',
-  setWhisperModel: (whisperModel) => set({ whisperModel }),
+  setWhisperModel: (whisperModel) => {
+    set({ whisperModel });
+    void writeStoredWhisperModel(whisperModel);
+  },
 }));

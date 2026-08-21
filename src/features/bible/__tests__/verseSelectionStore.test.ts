@@ -17,6 +17,16 @@ describe('toggle', () => {
     expect(useVerseSelectionStore.getState().verses.has(16)).toBe(false);
   });
 
+  it('selectOnly replaces the selection with one verse', () => {
+    useVerseSelectionStore.getState().toggle(43, 3, 16);
+    useVerseSelectionStore.getState().toggle(43, 3, 17);
+    useVerseSelectionStore.getState().selectOnly(43, 3, 16);
+    const s = useVerseSelectionStore.getState();
+    expect(selectedVersesInOrder(s.verses)).toEqual([16]);
+    expect(s.bookId).toBe(43);
+    expect(s.chapter).toBe(3);
+  });
+
   it('accumulates multiple verses in the same chapter', () => {
     const { toggle } = useVerseSelectionStore.getState();
     toggle(43, 3, 16);

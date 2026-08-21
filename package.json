@@ -66,6 +66,11 @@
     "eas-build-post-install": "node scripts/fetch-bible-db.mjs",
     "fetch:bible-db": "node scripts/fetch-bible-db.mjs",
     "build:bible": "node scripts/build-bible-db.mjs",
+    "verify:strongs": "node scripts/verify-strongs-coverage.mjs",
+    "build:study": "node scripts/build-study-db.mjs",
+    "generate:study-summaries": "node scripts/generate-study-summaries.mjs",
+    "generate:study-summaries:one": "node scripts/generate-study-summaries.mjs --topic JOY",
+    "review": "node scripts/review-summaries.mjs",
     "build:interlinear": "node scripts/build-interlinear.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
     "playwright-cli": "playwright-cli"

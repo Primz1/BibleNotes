@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   Modal,
   Pressable,
   StyleSheet,
@@ -61,6 +62,7 @@ import {
   VerseScrubber,
 } from '@/src/features/bible/VerseScrubber';
 import { VerseSelectionBar } from '@/src/features/bible/VerseSelectionBar';
+import { useReaderJumpStore } from '@/src/features/bible/readerJumpStore';
 import { useVerseSelectionStore } from '@/src/features/bible/verseSelectionStore';
 import { InterlinearVerseBlock } from '@/src/features/interlinear/InterlinearVerseBlock';
 import { useTheme } from '@/src/theme/ThemeProvider';
@@ -95,7 +97,12 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const lastBookId = useReaderPrefsStore((s) => s.lastBookId);
   const redLetterEnabled = useReaderPrefsStore((s) => s.redLetterEnabled);
   const toggleVerseSelection = useVerseSelectionStore((s) => s.toggle);
+  const selectOnlyVerse = useVerseSelectionStore((s) => s.selectOnly);
   const syncSelectionChapter = useVerseSelectionStore((s) => s.syncChapter);
+  const clearVerseSelection = useVerseSelectionStore((s) => s.clear);
+  const selectionCount = useVerseSelectionStore((s) => s.verses.size);
+  const pendingJump = useReaderJumpStore((s) => s.pending);
+  const consumeJump = useReaderJumpStore((s) => s.consumeJump);
 
   const [verses, setVerses] = useState<VerseRow[]>([]);
   const [wordsByVerse, setWordsByVerse] = useState<Map<number, VerseWord[]>>(new Map());
@@ -408,6 +415,18 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     syncSelectionChapter(bookId, chapter);
   }, [bookId, chapter, syncSelectionChapter]);
 
+  // Back clears an active verse selection before it leaves the reader —
+  // undoing the last thing you did, rather than exiting the screen with
+  // verses still selected behind you.
+  useEffect(() => {
+    if (selectionCount === 0) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      clearVerseSelection();
+      return true;
+    });
+    return () => sub.remove();
+  }, [selectionCount, clearVerseSelection]);
+
   // Remember the reading position; the store debounces the actual write.
   // Translation is skipped while interlinear is on, so its forced BSB base
   // never becomes the translation the app reopens in.
@@ -433,6 +452,17 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     }
     if (mark) setHighlightVerse(target);
   }, [pendingVerse, loading, interlinear, verses, interlinearVerses]);
+
+  // Study / Search "Open in reader" — apply after the target chapter is loaded
+  // (and after syncChapter has cleared any prior selection).
+  useEffect(() => {
+    if (!pendingJump || loading) return;
+    if (pendingJump.bookId !== bookId || pendingJump.chapter !== chapter) return;
+    const jump = consumeJump();
+    if (!jump) return;
+    setPendingVerse({ verse: jump.verse, mark: true });
+    if (jump.select) selectOnlyVerse(jump.bookId, jump.chapter, jump.verse);
+  }, [pendingJump, loading, bookId, chapter, consumeJump, selectOnlyVerse]);
 
   // The mark is a pointer, not a state worth keeping.
   useEffect(() => {

@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import { extractBookVerses, textOf } from './lib/usj-words.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
@@ -93,78 +94,6 @@ const BOOKS = [
 ];
 
 const BOOK_BY_CODE = Object.fromEntries(BOOKS.map(([code, id, osis]) => [code, { id, osis }]));
-
-function textOf(node) {
-  if (node == null) return '';
-  if (typeof node === 'string') return node;
-  if (Array.isArray(node)) return node.map(textOf).join('');
-  if (typeof node === 'object' && node.content != null) return textOf(node.content);
-  return '';
-}
-
-/**
- * Walk a USJ book document and yield per-verse word arrays.
- * kind: 'rb' (interlinear surface/gloss) | 'w' (strongs + english gloss)
- */
-function extractBookVerses(doc, kind) {
-  /** @type {Map<string, object[]>} */
-  const verses = new Map();
-  let chapter = 0;
-  let verse = 0;
-
-  const push = (item) => {
-    if (!chapter || !verse) return;
-    const key = `${chapter}:${verse}`;
-    if (!verses.has(key)) verses.set(key, []);
-    verses.get(key).push(item);
-  };
-
-  const walkPara = (nodes) => {
-    if (!Array.isArray(nodes)) return;
-    for (const c of nodes) {
-      if (!c || typeof c !== 'object') continue;
-      if (c.type === 'verse') {
-        verse = Number(c.number) || 0;
-        continue;
-      }
-      if (c.type === 'char' && kind === 'rb' && c.marker === 'rb') {
-        push({
-          surface: String(c.gloss || '').trim(),
-          gloss: textOf(c.content).trim(),
-        });
-      } else if (c.type === 'char' && kind === 'w' && c.marker === 'w') {
-        const strong = String(c.strong || '')
-          .trim()
-          .toUpperCase()
-          .replace(/^(\d)/, (m, d, offset, s) => {
-            // ensure H/G prefix if missing — BSB usually includes it
-            return m;
-          });
-        let sn = strong;
-        if (sn && !/^[HG]\d+/.test(sn)) {
-          // leave as-is; validation will orphan
-        }
-        push({
-          strong: sn || null,
-          gloss: textOf(c.content).trim(),
-        });
-      } else if (Array.isArray(c.content)) {
-        walkPara(c.content);
-      }
-    }
-  };
-
-  for (const node of doc.content || []) {
-    if (node.type === 'chapter') {
-      chapter = Number(node.number) || 0;
-      verse = 0;
-      continue;
-    }
-    if (node.type === 'para') walkPara(node.content);
-  }
-
-  return verses;
-}
 
 function parseStrongsJs(filePath, language) {
   if (!fs.existsSync(filePath)) return [];

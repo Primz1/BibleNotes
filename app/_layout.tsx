@@ -39,7 +39,12 @@ import {
   BIBLE_DB_FILENAME,
   deleteSupersededBibleDbs,
 } from '@/src/database/bible/version';
-import { hydrateTheme, useSettingsStore } from '@/src/features/settings/store';
+import { deleteSupersededStudyDbs } from '@/src/database/study/schema';
+import {
+  hydrateTheme,
+  hydrateWhisperModel,
+  useSettingsStore,
+} from '@/src/features/settings/store';
 import { AppThemeProvider, useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space } from '@/src/theme/tokens';
 import { userFacingError } from '@/src/utils/userFacingError';
@@ -148,6 +153,7 @@ function RootLayout() {
   useEffect(() => {
     if (!appDbReady) return;
     void deleteSupersededBibleDbs();
+    void deleteSupersededStudyDbs();
     if (!isInterlinearDbDownloaded()) return;
     let cancelled = false;
     openInterlinearDbFile()

@@ -131,11 +131,11 @@ export const termsSections: LegalSection[] = [
 export const creditsSections: LegalSection[] = [
   {
     heading: 'Bible translations',
-    body: `World English Bible (WEB) and World English Bible British Edition (WEBBE) — public domain.\n\nAmerican Standard Version (ASV) — public domain.\n\nKing James Version (KJV) — public domain (outside the UK Crown copyright region).\n\nBerean Standard Bible (BSB) — The Berean Bible texts are officially placed into the public domain (see berean.bible/licensing). We gratefully acknowledge Bible Hub / the Berean Bible. Optional interlinear / Strong’s-aligned tokens follow the same public Berean publishing sources.`,
+    body: `World English Bible (WEB) and World English Bible British Edition (WEBBE) — public domain.\n\nAmerican Standard Version (ASV) — public domain.\n\nKing James Version (KJV) — CrossWire Bible Society's KJV module, public domain (outside the UK Crown copyright region). Its text, word tagging and words-of-Christ markup are all taken from that one edition (gitlab.com/crosswire-bible-society/kjv).\n\nBerean Standard Bible (BSB) — The Berean Bible texts are officially placed into the public domain (see berean.bible/licensing). We gratefully acknowledge Bible Hub / the Berean Bible. Optional interlinear / Strong’s-aligned tokens follow the same public Berean publishing sources.`,
   },
   {
     heading: 'Strong’s & study data',
-    body: `Open Scriptures Strong’s Hebrew and Greek dictionaries — public domain (see openscriptures/strongs).\n\nBSB-aligned word maps and optional interlinear tokens — sourced from public Berean / BSB publishing pipelines for offline study.`,
+    body: `Open Scriptures Strong’s Hebrew and Greek dictionaries — public domain (see openscriptures/strongs).\n\nBSB-aligned word maps and optional interlinear tokens — sourced from public Berean / BSB publishing pipelines for offline study.\n\nKJV word-level Strong's tagging — CrossWire Bible Society KJV module, public domain.`,
   },
   {
     heading: 'Cross-references',
@@ -143,7 +143,7 @@ export const creditsSections: LegalSection[] = [
   },
   {
     heading: 'Topical study data',
-    body: `Nave’s Topical Bible data via Brady Stephenson’s bible-data (github.com/BradyStephenson/bible-data), CC BY 4.0. Nave’s Topical Bible (Orville J. Nave, 1897) is public domain.\n\nTopical groupings are Nave’s own 1897 editorial index, not an algorithmic or doctrinal claim.`,
+    body: `Nave’s Topical Bible data via Brady Stephenson’s bible-data (github.com/BradyStephenson/bible-data), CC BY 4.0. Nave’s Topical Bible (Orville J. Nave, 1897) is public domain.\n\nTopical groupings are Nave’s own 1897 editorial index, not an algorithmic or doctrinal claim.\n\nWhere a Study note appears, it is AI-generated from that topic’s own verses and human-reviewed before shipping. It is not Scripture.`,
   },
 ];
 

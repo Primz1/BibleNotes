@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -6,7 +6,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
 import { Check, Search as SearchIcon, X } from 'lucide-react-native';
 
 import * as Sentry from '@sentry/react-native';
@@ -15,18 +15,16 @@ import { EmptyState } from '@/src/components/EmptyState';
 import { VerseListSkeleton } from '@/src/components/Skeleton';
 import { userFacingError } from '@/src/utils/userFacingError';
 import { getBibleDb } from '@/src/database/bible';
-import type { StrongsEntry } from '@/src/database/bible/queries';
-import { getStrongs } from '@/src/database/bible/queries';
+import type { StrongsBrowseEntry, StrongsEntry } from '@/src/database/bible/queries';
+import { getStrongs, listStrongsForBrowse } from '@/src/database/bible/queries';
 import {
   countRootStudy,
   getEnglishToStrongsBridge,
-  getStrongsCoverage,
   resolveTransliteration,
   searchEnglishStudy,
   searchRootStudy,
   STUDY_TRANSLATION,
   type BridgeHit,
-  type StrongsCoverage,
   type StudyVerse,
 } from '@/src/database/bible/studyQueries';
 import { useBasketStore } from '@/src/features/study/basketStore';
@@ -43,11 +41,40 @@ import type { Block, EditorDocument } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
 import { formatReference, getBookById } from '@/src/utils/bookNames';
+import { AlphabetRail } from '@/src/features/study/AlphabetRail';
+import { buildLexiconRows } from '@/src/features/study/lexiconBrowse';
 
 type StudyMode = 'idle' | 'english' | 'root';
 
+/**
+ * Shown when the word-study field is empty. Tapping one runs that search, so the
+ * blank state demonstrates the feature instead of describing it.
+ */
+const STARTER_WORDS = [
+  'love',
+  'faith',
+  'grace',
+  'power',
+  'peace',
+  'mercy',
+  'hope',
+  'truth',
+  'light',
+  'glory',
+  'righteousness',
+  'wisdom',
+  'salvation',
+  'covenant',
+  'spirit',
+  'holy',
+  'forgive',
+  'rest',
+] as const;
+
 type Row =
-  | { kind: 'coverage'; id: string }
+  | { kind: 'starters'; id: string }
+  | { kind: 'lexLetter'; id: string; letter: string }
+  | { kind: 'lexEntry'; id: string; entry: StrongsBrowseEntry }
   | { kind: 'headerCard'; id: string }
   | { kind: 'bridge'; id: string }
   | { kind: 'group'; id: string; label: string }
@@ -110,7 +137,6 @@ export function StudyPanel({
   const [bridge, setBridge] = useState<BridgeHit[]>([]);
   const [entry, setEntry] = useState<StrongsEntry | null>(null);
   const [occurrenceCount, setOccurrenceCount] = useState(0);
-  const [coverage, setCoverage] = useState<StrongsCoverage | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [undo, setUndo] = useState<InsertResult | null>(null);
   const [englishTerm, setEnglishTerm] = useState('');
@@ -120,6 +146,8 @@ export function StudyPanel({
    * needs you to already have a word in mind.
    */
   const [branch, setBranch] = useState<'topics' | 'words'>('topics');
+  const [lexicon, setLexicon] = useState<StrongsBrowseEntry[] | null>(null);
+  const wordsListRef = useRef<FlashListRef<Row>>(null);
 
   const items = useBasketStore((s) => s.items);
   const toggleRef = useBasketStore((s) => s.toggleRef);
@@ -127,18 +155,6 @@ export function StudyPanel({
   const basketHas = useBasketStore((s) => s.hasRef);
   const currentNoteId = useNoteUiStore((s) => s.currentNoteId);
   const setBottomPaneMode = useNoteUiStore((s) => s.setBottomPaneMode);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const db = await getBibleDb();
-      const cov = await getStrongsCoverage(db);
-      if (!cancelled) setCoverage(cov);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const runStudy = useCallback(async (raw: string) => {
     const q = raw.trim();
@@ -209,6 +225,51 @@ export function StudyPanel({
     }
   }, []);
 
+  // Loaded once, lazily: only when the reader actually opens the Words
+  // browse. 14,197 narrow rows is a single cheap query, but there is no
+  // reason to pay it for someone who only ever uses Topics.
+  useEffect(() => {
+    if (branch !== 'words' || mode !== 'idle' || lexicon) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const db = await getBibleDb();
+        const rows = await listStrongsForBrowse(db);
+        if (!cancelled) setLexicon(rows);
+      } catch (e) {
+        if (__DEV__) console.error(e);
+        Sentry.captureException(e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [branch, mode, lexicon]);
+
+  const lexiconRows = useMemo(
+    () => (lexicon ? buildLexiconRows(lexicon) : { rows: [], letterIndex: new Map<string, number>() }),
+    [lexicon]
+  );
+
+  const availableWordLetters = useMemo(
+    () => new Set(lexiconRows.letterIndex.keys()),
+    [lexiconRows]
+  );
+
+  // Browse only. While a search is running the list is result-ordered, not
+  // alphabetical, so a letter rail would jump to meaningless positions.
+  const showWordsRail = branch === 'words' && mode === 'idle' && availableWordLetters.size > 0;
+
+  const jumpToLetter = useCallback(
+    (letter: string) => {
+      const index = lexiconRows.letterIndex.get(letter);
+      if (index == null) return;
+      // +1 for the starter block that sits above the alphabet.
+      wordsListRef.current?.scrollToIndex({ index: index + 1, animated: true });
+    },
+    [lexiconRows]
+  );
+
   useEffect(() => {
     if (initialStrongs) {
       setQuery(initialStrongs);
@@ -271,8 +332,12 @@ export function StudyPanel({
   const data: Row[] = useMemo(() => {
     const rows: Row[] = [];
     if (mode === 'idle') {
-      rows.push({ kind: 'coverage', id: 'coverage' });
-      return rows;
+      rows.push({ kind: 'starters', id: 'starters' });
+      // concat, never `push(...rows)`. Spreading an array into a call passes
+      // one argument per element, and Hermes throws
+      // "Maximum call stack size exceeded" long before 14,000 of them —
+      // which crashed the Search tab the moment the lexicon finished loading.
+      return rows.concat(lexiconRows.rows);
     }
     if (mode === 'root' && entry) {
       rows.push({ kind: 'headerCard', id: 'header' });
@@ -293,31 +358,73 @@ export function StudyPanel({
       rows.push({ kind: 'verse', id: `v-${v.id}`, verse: v });
     }
     return rows;
-  }, [mode, entry, bridge, verses]);
+  }, [mode, entry, bridge, verses, lexiconRows]);
 
   const getItemType = (item: Row) => item.kind;
 
   const renderItem = ({ item }: ListRenderItemInfo<Row>) => {
-    if (item.kind === 'coverage') {
-      const otPct = coverage
-        ? Math.round((coverage.otTagged / Math.max(1, coverage.otTotal)) * 100)
-        : null;
-      const ntPct = coverage
-        ? Math.round((coverage.ntTagged / Math.max(1, coverage.ntTotal)) * 100)
-        : null;
+    if (item.kind === 'lexLetter') {
       return (
-        <View style={{ padding: space[4], gap: space[3] }}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 16 }}>
-            Word study
+        <Text
+          style={{
+            paddingHorizontal: space[4],
+            paddingTop: space[6],
+            paddingBottom: space[2],
+            color: colors.inkFaint,
+            fontFamily: fonts.uiMedium,
+            fontSize: 12,
+            letterSpacing: 1.2,
+          }}>
+          {item.letter}
+        </Text>
+      );
+    }
+
+    if (item.kind === 'lexEntry') {
+      const e = item.entry;
+      return (
+        <Pressable
+          onPress={() => setQuery(e.number)}
+          style={[styles.starterRow, { borderBottomColor: colors.line, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+          <Text>
+            {/* Literata carries Hebrew and Greek; it is the reading face. */}
+            <Text style={{ color: colors.ink, fontFamily: fonts.reading, fontSize: 17 }}>{e.lemma ?? e.number}</Text>
+            {e.transliteration ? (
+              <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>{'  '}{e.transliteration}</Text>
+            ) : null}
+            <Text style={{ color: colors.accent, fontFamily: fonts.mono, fontSize: 11 }}>{'  '}{e.number}</Text>
           </Text>
-          <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, lineHeight: 22 }}>
-            Search an English word, a transliteration (agape), or a Strong&apos;s number (G26).
-            Root study uses {STUDY_TRANSLATION} tagging
-            {otPct != null && ntPct != null
-              ? ` — about ${otPct}% of OT and ${ntPct}% of NT verses are tagged`
-              : ''}
-            . Untagged verses won&apos;t appear in root results.
-          </Text>
+          {e.gloss ? (
+            <Text
+              numberOfLines={1}
+              style={{ marginTop: 2, color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
+              {e.gloss}
+            </Text>
+          ) : null}
+        </Pressable>
+      );
+    }
+
+    if (item.kind === 'starters') {
+      return (
+        <View style={{ paddingBottom: space[4] }}>
+          {STARTER_WORDS.map((w, i) => (
+            <Pressable
+              key={w}
+              onPress={() => setQuery(w)}
+              style={[
+                styles.starterRow,
+                {
+                  borderBottomColor: colors.line,
+                  borderBottomWidth: i === STARTER_WORDS.length - 1 ? 0 : StyleSheet.hairlineWidth,
+                },
+              ]}>
+              <Text
+                style={{ color: colors.ink, fontFamily: fonts.reading, fontSize: 17 }}>
+                {w}
+              </Text>
+            </Pressable>
+          ))}
         </View>
       );
     }
@@ -541,14 +648,24 @@ export function StudyPanel({
             <VerseListSkeleton rows={4} />
           </View>
         ) : (
-          <FlashList
-            data={data}
-            keyExtractor={(row) => row.id}
-            renderItem={renderItem}
-            getItemType={getItemType}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingBottom: items.length ? 88 : space[6] }}
-          />
+          <View style={{ flex: 1, minHeight: 0 }}>
+            <FlashList
+              ref={wordsListRef}
+              data={data}
+              keyExtractor={(row) => row.id}
+              renderItem={renderItem}
+              getItemType={getItemType}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{
+                paddingBottom: items.length ? 88 : space[6],
+                // Clear the rail so long transliterations do not run under it.
+                paddingRight: showWordsRail ? 30 : 0,
+              }}
+            />
+            {showWordsRail ? (
+              <AlphabetRail available={availableWordLetters} onJump={jumpToLetter} />
+            ) : null}
+          </View>
         )
       ) : null}
 
@@ -627,6 +744,10 @@ export function subscribeStudyLaunch(fn: StudyLaunchFn) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, minHeight: 0 },
+  starterRow: {
+    paddingHorizontal: space[4],
+    paddingVertical: 13,
+  },
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',

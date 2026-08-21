@@ -20,6 +20,7 @@ import { searchAll, type NoteSearchHit, type TagSearchHit } from '@/src/database
 import { getBibleDb } from '@/src/database/bible';
 import { getVerses, searchVerses, type VerseRow } from '@/src/database/bible/queries';
 import { useBibleStore } from '@/src/features/bible/store';
+import { useReaderJumpStore } from '@/src/features/bible/readerJumpStore';
 import { useNotesStore } from '@/src/features/notes/store';
 import { StudyPanel } from '@/src/features/study/StudyPanel';
 import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
@@ -219,8 +220,11 @@ export default function SearchScreen() {
   }, [mode, notes, tags, verses, refVerses, parsedRef, bookHits]);
 
   const goToPassage = useCallback(
-    (bookId: number, chapter: number) => {
+    (bookId: number, chapter: number, verse?: number) => {
       setPassage(bookId, chapter);
+      if (verse != null) {
+        useReaderJumpStore.getState().requestJump({ bookId, chapter, verse, select: true });
+      }
       router.push('/(tabs)/bible');
     },
     [setPassage, router]
@@ -279,7 +283,7 @@ export default function SearchScreen() {
       if (item.kind === 'verse') {
         return (
           <Pressable
-            onPress={() => goToPassage(item.book_id, item.chapter)}
+            onPress={() => goToPassage(item.book_id, item.chapter, item.verse)}
             style={[styles.row, { borderBottomColor: colors.line }]}>
             <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
               {formatReference(item.book_id, item.chapter, item.verse)}

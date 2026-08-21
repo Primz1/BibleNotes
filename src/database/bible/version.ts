@@ -22,8 +22,11 @@ import { deleteDatabaseAsync } from 'expo-sqlite';
  * v4 — verse_words becomes WITHOUT ROWID. Same data, 18.2 MB smaller: the
  *      implicit primary-key index was storing (verse_id, position) a second
  *      time and measured 22.2 MB on its own.
+ * v5 — strongs gains sort_key and letter, the folded transliteration used by
+ *      the Words browse. Sorting them in the app cost ~200,000 Unicode
+ *      normalisations before the screen could paint.
  */
-export const BIBLE_DB_VERSION = 4;
+export const BIBLE_DB_VERSION = 5;
 
 export const BIBLE_DB_FILENAME = `bible-v${BIBLE_DB_VERSION}.db`;
 

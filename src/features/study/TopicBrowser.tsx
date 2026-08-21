@@ -651,6 +651,9 @@ export function TopicBrowser({ query }: Props) {
             getItemType={(r) => r.kind}
             renderItem={renderItem}
             keyboardShouldPersistTaps="handled"
+            // The A-Z rail is the scroll affordance here; Android's native thumb
+            // draws in the platform accent (orange on Samsung) right beside it.
+            showsVerticalScrollIndicator={false}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={VIEWABILITY}
             contentContainerStyle={showAlphabetRail ? styles.listWithRail : undefined}

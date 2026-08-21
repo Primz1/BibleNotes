@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, Vibration, View, type GestureResponderEvent } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -17,7 +17,7 @@ const LETTERS = [
 
 /** Touch column width. Letters sit against its right edge and grow leftward. */
 const RAIL_WIDTH = 34;
-const BUBBLE = 66;
+const BUBBLE = 52;
 
 /**
  * Fisheye shape.
@@ -29,6 +29,12 @@ const BUBBLE = 66;
 const SIGMA_SLOTS = 1.7;
 const MAX_SCALE = 1.85;
 const MAX_SHIFT = 14;
+/**
+ * Minimum gap between list jumps while dragging. The lens is recomputed every
+ * frame regardless; this only limits how often the list itself is asked to
+ * scroll, which is the expensive half.
+ */
+const JUMP_INTERVAL_MS = 90;
 
 type Props = {
   /** Letters that have at least one heading in the list. */
@@ -52,6 +58,9 @@ export function AlphabetRail({ available, onJump }: Props) {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const lastLetter = useRef<string | null>(null);
+  const pendingJump = useRef<string | null>(null);
+  const lastJumpAt = useRef(0);
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [bubbleLetter, setBubbleLetter] = useState<string | null>(null);
 
   // Shared values only — the lens runs entirely on the UI thread.
@@ -79,7 +88,26 @@ export function AlphabetRail({ available, onJump }: Props) {
       lastLetter.current = letter;
       setBubbleLetter(letter);
       if (!reduceMotion) Vibration.vibrate(6);
-      onJump(letter);
+
+      // Coalesce the scrolls. A fast swipe crosses 27 letters, and each jump is
+      // a scrollToIndex over a list of 14,000 rows -- doing all of them is what
+      // made the drag stutter. The lens still tracks every frame; only the list
+      // is rate-limited, and the trailing call guarantees the letter under the
+      // finger is always where we end up.
+      pendingJump.current = letter;
+      const now = Date.now();
+      const since = now - lastJumpAt.current;
+      if (since >= JUMP_INTERVAL_MS) {
+        lastJumpAt.current = now;
+        onJump(letter);
+        return;
+      }
+      if (jumpTimer.current != null) return;
+      jumpTimer.current = setTimeout(() => {
+        jumpTimer.current = null;
+        lastJumpAt.current = Date.now();
+        if (pendingJump.current) onJump(pendingJump.current);
+      }, JUMP_INTERVAL_MS - since);
     },
     [available, onJump, railH, touchY, bubbleIndex, reduceMotion]
   );
@@ -99,10 +127,26 @@ export function AlphabetRail({ available, onJump }: Props) {
   );
 
   const onRelease = useCallback(() => {
+    // Land on whatever the finger last chose, even if the throttle swallowed it.
+    if (jumpTimer.current != null) {
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = null;
+      if (pendingJump.current) onJump(pendingJump.current);
+    }
+    pendingJump.current = null;
     lastLetter.current = null;
     live.value = reduceMotion ? 0 : withTiming(0, { duration: 260 });
     setBubbleLetter(null);
   }, [live, reduceMotion]);
+
+  // A drag interrupted by navigation would otherwise leave a timer holding a
+  // stale onJump, firing a scroll into a list that has moved on.
+  useEffect(
+    () => () => {
+      if (jumpTimer.current != null) clearTimeout(jumpTimer.current);
+    },
+    []
+  );
 
   const pillStyle = useAnimatedStyle(() => ({
     opacity: live.value,
@@ -121,14 +165,13 @@ export function AlphabetRail({ available, onJump }: Props) {
 
   return (
     <View style={styles.wrap} pointerEvents="box-none">
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.bubble,
-          { backgroundColor: colors.accent, shadowColor: colors.accent },
-          bubbleStyle,
-        ]}>
-        <Text style={[styles.bubbleText, { color: colors.bg }]}>{bubbleLetter ?? ''}</Text>
+      {/* The indicator is a letterform, not a container. A filled accent tile
+          covered the verse list and broke the rule that accent belongs to
+          Scripture, never to chrome. The disc behind it is paper, not accent —
+          just enough to lift the glyph off the text it passes over. */}
+      <Animated.View pointerEvents="none" style={[styles.callout, bubbleStyle]}>
+        <View style={[styles.calloutDisc, { backgroundColor: colors.bg, borderColor: colors.line }]} />
+        <Text style={[styles.calloutText, { color: colors.accent }]}>{bubbleLetter ?? ''}</Text>
       </Animated.View>
 
       <View
@@ -144,13 +187,11 @@ export function AlphabetRail({ available, onJump }: Props) {
         onResponderMove={onMove}
         onResponderRelease={onRelease}
         onResponderTerminate={onRelease}>
+        {/* A hairline that fades in under the finger. The previous white pill
+            read as a floating panel parked over the list. */}
         <Animated.View
           pointerEvents="none"
-          style={[
-            styles.pill,
-            { backgroundColor: colors.surface, borderColor: colors.line },
-            pillStyle,
-          ]}
+          style={[styles.hairline, { backgroundColor: colors.line }, pillStyle]}
         />
         {LETTERS.map((letter, i) => (
           <RailLetter
@@ -177,7 +218,14 @@ type SV = { value: number };
  * own layout: the letters are evenly distributed, so the arithmetic is exact
  * and costs no measurement pass.
  */
-function RailLetter({
+/**
+ * Memoised deliberately. The parent sets React state on every letter change to
+ * drive the callout glyph, and without this each of those re-rendered all 27
+ * letters and rebuilt their animated styles mid-drag -- which is exactly what
+ * the shake was. Every prop here is stable: the shared values are the same
+ * objects for the component's life.
+ */
+const RailLetter = memo(function RailLetter({
   letter,
   index,
   enabled,
@@ -219,7 +267,7 @@ function RailLetter({
       {letter}
     </Animated.Text>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: {
@@ -237,45 +285,47 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     paddingRight: 6,
   },
-  pill: {
+  hairline: {
     position: 'absolute',
-    top: 6,
-    bottom: 6,
-    left: 4,
-    right: 4,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    top: 10,
+    bottom: 10,
+    right: 2,
+    width: StyleSheet.hairlineWidth,
   },
   letter: {
     fontFamily: fonts.uiMedium,
-    fontSize: 9.5,
-    lineHeight: 11,
+    fontSize: 10.5,
+    lineHeight: 12,
     textAlign: 'right',
     // Magnify away from the screen edge, the way a dock does. Without this the
     // letters would swell symmetrically and clip against the right margin.
     transformOrigin: 'right center',
   },
-  bubble: {
+  callout: {
     position: 'absolute',
-    right: RAIL_WIDTH + 10,
+    right: RAIL_WIDTH + 6,
     width: BUBBLE,
     height: BUBBLE,
     alignItems: 'center',
     justifyContent: 'center',
-    // Teardrop: the square corner points back at the rail.
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderBottomLeftRadius: 20,
-    borderBottomRightRadius: 4,
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 8,
     zIndex: 36,
   },
-  bubbleText: {
-    fontFamily: fonts.uiMedium,
-    fontSize: 29,
-    letterSpacing: -0.5,
+  calloutDisc: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: BUBBLE / 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    opacity: 0.94,
+  },
+  calloutText: {
+    // Literata: the same face the verses use, so the indicator reads as part of
+    // the page rather than as an operating-system control.
+    fontFamily: fonts.reading,
+    fontSize: 28,
+    lineHeight: 34,
+    textAlign: 'center',
   },
 });

@@ -32,8 +32,15 @@ export function foldTransliteration(value: string | null | undefined): string {
     .replace(/[^a-z]/g, '');
 }
 
-/** The A–Z bucket an entry belongs in, or '#' when it folds to nothing. */
+/**
+ * The A–Z bucket an entry belongs in.
+ *
+ * Prefers the value the build already stored. The fold is kept as a fallback
+ * for a database written before `strongs.letter` existed, and because the
+ * tests exercise it directly.
+ */
 export function letterFor(entry: StrongsBrowseEntry): string {
+  if (entry.letter) return entry.letter;
   const folded = foldTransliteration(entry.transliteration);
   const first = folded.charAt(0);
   return first >= 'a' && first <= 'z' ? first.toUpperCase() : '#';
@@ -44,30 +51,26 @@ export type LexiconRow =
   | { kind: 'lexEntry'; id: string; entry: StrongsBrowseEntry };
 
 /**
- * Sort entries and interleave letter headings.
+ * Interleave letter headings into an already-ordered list.
+ *
+ * A single pass, no sorting. `listStrongsForBrowse` returns rows ordered by the
+ * `sort_key` the build computed, so the work here is only inserting a heading
+ * whenever the bucket changes. The previous version sorted in JS and folded
+ * each transliteration on every comparison — about 200,000 NFD normalisations
+ * — which is what stalled the Words screen on open.
  *
  * Returns the rows plus the index of each heading, which is what the A–Z rail
- * needs to jump — the rail only ever scrolls to a heading it was told exists.
+ * needs to jump: it only ever scrolls to a heading it was told exists.
  */
 export function buildLexiconRows(entries: StrongsBrowseEntry[]): {
   rows: LexiconRow[];
   letterIndex: Map<string, number>;
 } {
-  const sorted = [...entries].sort((a, b) => {
-    const fa = foldTransliteration(a.transliteration);
-    const fb = foldTransliteration(b.transliteration);
-    if (fa && fb && fa !== fb) return fa < fb ? -1 : 1;
-    // Words that fold identically ("chesed" from two roots) keep a stable
-    // order by number so the list never reshuffles between renders.
-    if (fa !== fb) return fa ? -1 : 1;
-    return a.number < b.number ? -1 : 1;
-  });
-
   const rows: LexiconRow[] = [];
   const letterIndex = new Map<string, number>();
   let current = '';
 
-  for (const entry of sorted) {
+  for (const entry of entries) {
     const letter = letterFor(entry);
     if (letter !== current) {
       current = letter;

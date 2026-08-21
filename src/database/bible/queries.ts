@@ -39,6 +39,8 @@ export type StrongsBrowseEntry = {
   /** First clause of the Strong's definition, enough to recognise the word by. */
   gloss: string | null;
   language: string | null;
+  /** A-Z bucket, folded and stored at build time. '#' when nothing folds. */
+  letter: string;
 };
 
 export type CrossRefRow = {
@@ -371,10 +373,14 @@ export async function getCrossReferences(
 /**
  * Every Strong's entry, for the alphabetical Words browse.
  *
- * One query of 14,197 narrow rows rather than paging: the table is small, it
- * never changes at runtime, and the caller sorts and buckets it once. Only the
- * leading clause of each definition is taken -- the full text runs to several
- * hundred characters and the browse row shows a single line.
+ * One query of 14,197 narrow rows rather than paging: the table is small and
+ * never changes at runtime. Rows arrive already ordered and already carrying
+ * their A-Z bucket, both computed by the build -- the app used to sort them
+ * itself, which meant roughly 200,000 Unicode normalisations on the JS thread
+ * before the screen could paint.
+ *
+ * Only the leading clause of each definition is taken; the full text runs to
+ * several hundred characters and the browse row shows one line.
  */
 export async function listStrongsForBrowse(db: SQLiteDatabase): Promise<StrongsBrowseEntry[]> {
   return db.getAllAsync<StrongsBrowseEntry>(
@@ -382,6 +388,7 @@ export async function listStrongsForBrowse(db: SQLiteDatabase): Promise<StrongsB
             lemma,
             transliteration,
             language,
+            letter,
             TRIM(
               CASE
                 WHEN INSTR(definition, ' — ') > 0
@@ -389,6 +396,7 @@ export async function listStrongsForBrowse(db: SQLiteDatabase): Promise<StrongsB
                 ELSE definition
               END
             ) AS gloss
-       FROM strongs`
+       FROM strongs
+      ORDER BY sort_key, number`
   );
 }

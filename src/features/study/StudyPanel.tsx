@@ -73,6 +73,7 @@ const STARTER_WORDS = [
 
 type Row =
   | { kind: 'starters'; id: string }
+  | { kind: 'lexLoading'; id: string }
   | { kind: 'lexLetter'; id: string; letter: string }
   | { kind: 'lexEntry'; id: string; entry: StrongsBrowseEntry }
   | { kind: 'headerCard'; id: string }
@@ -147,6 +148,7 @@ export function StudyPanel({
    */
   const [branch, setBranch] = useState<'topics' | 'words'>('topics');
   const [lexicon, setLexicon] = useState<StrongsBrowseEntry[] | null>(null);
+  const [lexiconLoading, setLexiconLoading] = useState(false);
   const wordsListRef = useRef<FlashListRef<Row>>(null);
 
   const items = useBasketStore((s) => s.items);
@@ -225,12 +227,18 @@ export function StudyPanel({
     }
   }, []);
 
-  // Loaded once, lazily: only when the reader actually opens the Words
-  // browse. 14,197 narrow rows is a single cheap query, but there is no
-  // reason to pay it for someone who only ever uses Topics.
+  // Warmed once while the panel sits idle, whichever tab is showing.
+  //
+  // This used to wait for the Words tab, which meant tapping it showed the 18
+  // starter words and an empty alphabet for as long as 14,197 rows took to
+  // cross the bridge — it read as a broken screen rather than a loading one.
+  // Starting during the idle Topics view means it is almost always ready by
+  // the time anyone switches, and `lexiconLoading` covers the case where it
+  // isn't.
   useEffect(() => {
-    if (branch !== 'words' || mode !== 'idle' || lexicon) return;
+    if (mode !== 'idle' || lexicon || lexiconLoading) return;
     let cancelled = false;
+    setLexiconLoading(true);
     void (async () => {
       try {
         const db = await getBibleDb();
@@ -239,12 +247,14 @@ export function StudyPanel({
       } catch (e) {
         if (__DEV__) console.error(e);
         Sentry.captureException(e);
+      } finally {
+        if (!cancelled) setLexiconLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [branch, mode, lexicon]);
+  }, [mode, lexicon, lexiconLoading]);
 
   const lexiconRows = useMemo(
     () => (lexicon ? buildLexiconRows(lexicon) : { rows: [], letterIndex: new Map<string, number>() }),
@@ -333,6 +343,7 @@ export function StudyPanel({
     const rows: Row[] = [];
     if (mode === 'idle') {
       rows.push({ kind: 'starters', id: 'starters' });
+      if (!lexicon && branch === 'words') rows.push({ kind: 'lexLoading', id: 'lexLoading' });
       // concat, never `push(...rows)`. Spreading an array into a call passes
       // one argument per element, and Hermes throws
       // "Maximum call stack size exceeded" long before 14,000 of them —
@@ -358,11 +369,27 @@ export function StudyPanel({
       rows.push({ kind: 'verse', id: `v-${v.id}`, verse: v });
     }
     return rows;
-  }, [mode, entry, bridge, verses, lexiconRows]);
+  }, [mode, entry, bridge, verses, lexiconRows, lexicon, branch]);
 
   const getItemType = (item: Row) => item.kind;
 
   const renderItem = ({ item }: ListRenderItemInfo<Row>) => {
+    if (item.kind === 'lexLoading') {
+      return (
+        <Text
+          style={{
+            paddingHorizontal: space[4],
+            paddingTop: space[6],
+            paddingBottom: space[2],
+            color: colors.inkFaint,
+            fontFamily: fonts.ui,
+            fontSize: 12,
+          }}>
+          Loading the lexicon…
+        </Text>
+      );
+    }
+
     if (item.kind === 'lexLetter') {
       return (
         <Text
@@ -656,6 +683,7 @@ export function StudyPanel({
               renderItem={renderItem}
               getItemType={getItemType}
               keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
               contentContainerStyle={{
                 paddingBottom: items.length ? 88 : space[6],
                 // Clear the rail so long transliterations do not run under it.

@@ -156,6 +156,25 @@ const CROSS_REFS = [
 ];
 
 
+/**
+ * Reduce a transliteration to plain letters for sorting and bucketing.
+ *
+ * Load-bearing, not cosmetic: 871 Hebrew transliterations begin with the aleph
+ * mark and 639 with ayin, and many more carry circumflexes and superscripts --
+ * eyezriy, roeh, mlal. Bucketing on the raw first character would file 1,510
+ * entries under '#' and scatter the rest.
+ *
+ * Mirrors foldTransliteration in src/features/study/lexiconBrowse.ts, which
+ * keeps the tests and the fallback path honest.
+ */
+function foldTransliteration(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯʰ-˿‐-‧]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+}
+
 function parseStrongsJs(filePath, language) {
   if (!fs.existsSync(filePath)) return [];
   let raw = fs.readFileSync(filePath, 'utf8');
@@ -794,13 +813,20 @@ function main() {
       mode TEXT NOT NULL,
       PRIMARY KEY (translation, book_id, chapter, verse)
     ) WITHOUT ROWID;
+    -- sort_key and letter are the transliteration folded to plain ASCII, done
+    -- here so the Words browse never has to. Sorting 14,197 entries in the app
+    -- meant ~200,000 NFD normalisations on the JS thread every time the screen
+    -- opened, which is what made it stall.
     CREATE TABLE strongs (
       number TEXT PRIMARY KEY,
       lemma TEXT,
       transliteration TEXT,
       definition TEXT,
-      language TEXT
+      language TEXT,
+      sort_key TEXT NOT NULL DEFAULT '',
+      letter TEXT NOT NULL DEFAULT '#'
     );
+    CREATE INDEX idx_strongs_browse ON strongs(sort_key, number);
     -- Per-word Strong's tags. Annotation over verses.text, not a second copy of
     -- it: char_start/char_end are a half-open range into that verse's text, the
     -- same representation red_letter_spans uses. Keeping a separate token stream
@@ -988,10 +1014,23 @@ function main() {
     const hebrew = parseStrongsJs(path.join(sourceDir, 'strongs-hebrew.json'), 'hebrew');
     const greek = parseStrongsJs(path.join(sourceDir, 'strongs-greek.json'), 'greek');
     const insertStrongs = db.prepare(
-      `INSERT OR REPLACE INTO strongs (number, lemma, transliteration, definition, language) VALUES (?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO strongs
+         (number, lemma, transliteration, definition, language, sort_key, letter)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const row of [...hebrew, ...greek]) {
-      insertStrongs.run(row.number, row.lemma, row.transliteration, row.definition, row.language);
+      const sortKey = foldTransliteration(row.transliteration);
+      const first = sortKey.charAt(0);
+      const letter = first >= 'a' && first <= 'z' ? first.toUpperCase() : '#';
+      insertStrongs.run(
+        row.number,
+        row.lemma,
+        row.transliteration,
+        row.definition,
+        row.language,
+        sortKey,
+        letter
+      );
     }
     console.log(`Strong's entries: ${hebrew.length + greek.length}`);
 

@@ -16,7 +16,7 @@ import { VerseListSkeleton } from '@/src/components/Skeleton';
 import { userFacingError } from '@/src/utils/userFacingError';
 import { getBibleDb } from '@/src/database/bible';
 import type { StrongsBrowseEntry, StrongsEntry } from '@/src/database/bible/queries';
-import { getStrongs, listStrongsForBrowse } from '@/src/database/bible/queries';
+import { getStrongs } from '@/src/database/bible/queries';
 import {
   countRootStudy,
   getEnglishToStrongsBridge,
@@ -42,7 +42,7 @@ import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
 import { formatReference, getBookById } from '@/src/utils/bookNames';
 import { AlphabetRail } from '@/src/features/study/AlphabetRail';
-import { buildLexiconRows } from '@/src/features/study/lexiconBrowse';
+import { loadLexicon, peekLexicon, type LexiconIndex } from '@/src/features/study/lexiconCache';
 
 type StudyMode = 'idle' | 'english' | 'root';
 
@@ -73,7 +73,6 @@ const STARTER_WORDS = [
 
 type Row =
   | { kind: 'starters'; id: string }
-  | { kind: 'lexLoading'; id: string }
   | { kind: 'lexLetter'; id: string; letter: string }
   | { kind: 'lexEntry'; id: string; entry: StrongsBrowseEntry }
   | { kind: 'headerCard'; id: string }
@@ -94,6 +93,9 @@ type Props = {
 };
 
 const STRONGS_RE = /^[GH]\d+$/i;
+
+/** Stable identity: a fresh Map each render would re-run every memo below it. */
+const EMPTY_LETTER_INDEX = new Map<string, number>();
 
 function emphasizeTerm(text: string, term: string, ink: string, muted: string) {
   if (!term.trim()) {
@@ -147,8 +149,9 @@ export function StudyPanel({
    * needs you to already have a word in mind.
    */
   const [branch, setBranch] = useState<'topics' | 'words'>('topics');
-  const [lexicon, setLexicon] = useState<StrongsBrowseEntry[] | null>(null);
-  const [lexiconLoading, setLexiconLoading] = useState(false);
+  // Warmed at launch by BackgroundHousekeeping; peek first so the common case
+  // is already populated on the very first render and never flashes a loader.
+  const [lexiconIndex, setLexiconIndex] = useState<LexiconIndex | null>(() => peekLexicon());
   const wordsListRef = useRef<FlashListRef<Row>>(null);
 
   const items = useBasketStore((s) => s.items);
@@ -227,39 +230,20 @@ export function StudyPanel({
     }
   }, []);
 
-  // Warmed once while the panel sits idle, whichever tab is showing.
-  //
-  // This used to wait for the Words tab, which meant tapping it showed the 18
-  // starter words and an empty alphabet for as long as 14,197 rows took to
-  // cross the bridge — it read as a broken screen rather than a loading one.
-  // Starting during the idle Topics view means it is almost always ready by
-  // the time anyone switches, and `lexiconLoading` covers the case where it
-  // isn't.
+  // If the launch warm has not finished yet, join it. Not a second query:
+  // loadLexicon returns the in-flight promise when one is running.
   useEffect(() => {
-    if (mode !== 'idle' || lexicon || lexiconLoading) return;
+    if (lexiconIndex) return;
     let cancelled = false;
-    setLexiconLoading(true);
-    void (async () => {
-      try {
-        const db = await getBibleDb();
-        const rows = await listStrongsForBrowse(db);
-        if (!cancelled) setLexicon(rows);
-      } catch (e) {
-        if (__DEV__) console.error(e);
-        Sentry.captureException(e);
-      } finally {
-        if (!cancelled) setLexiconLoading(false);
-      }
-    })();
+    void loadLexicon().then((index) => {
+      if (!cancelled) setLexiconIndex(index);
+    });
     return () => {
       cancelled = true;
     };
-  }, [mode, lexicon, lexiconLoading]);
+  }, [lexiconIndex]);
 
-  const lexiconRows = useMemo(
-    () => (lexicon ? buildLexiconRows(lexicon) : { rows: [], letterIndex: new Map<string, number>() }),
-    [lexicon]
-  );
+  const lexiconRows = lexiconIndex ?? { rows: [], letterIndex: EMPTY_LETTER_INDEX };
 
   const availableWordLetters = useMemo(
     () => new Set(lexiconRows.letterIndex.keys()),
@@ -343,7 +327,6 @@ export function StudyPanel({
     const rows: Row[] = [];
     if (mode === 'idle') {
       rows.push({ kind: 'starters', id: 'starters' });
-      if (!lexicon && branch === 'words') rows.push({ kind: 'lexLoading', id: 'lexLoading' });
       // concat, never `push(...rows)`. Spreading an array into a call passes
       // one argument per element, and Hermes throws
       // "Maximum call stack size exceeded" long before 14,000 of them —
@@ -369,27 +352,11 @@ export function StudyPanel({
       rows.push({ kind: 'verse', id: `v-${v.id}`, verse: v });
     }
     return rows;
-  }, [mode, entry, bridge, verses, lexiconRows, lexicon, branch]);
+  }, [mode, entry, bridge, verses, lexiconRows]);
 
   const getItemType = (item: Row) => item.kind;
 
   const renderItem = ({ item }: ListRenderItemInfo<Row>) => {
-    if (item.kind === 'lexLoading') {
-      return (
-        <Text
-          style={{
-            paddingHorizontal: space[4],
-            paddingTop: space[6],
-            paddingBottom: space[2],
-            color: colors.inkFaint,
-            fontFamily: fonts.ui,
-            fontSize: 12,
-          }}>
-          Loading the lexicon…
-        </Text>
-      );
-    }
-
     if (item.kind === 'lexLetter') {
       return (
         <Text

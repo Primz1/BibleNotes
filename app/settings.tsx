@@ -127,6 +127,94 @@ function Row({
   );
 }
 
+/**
+ * A selectable row that also carries its own storage action.
+ *
+ * Downloadable things — Strong's interlinear, Whisper models — used to render
+ * as two full-width rows each: the model, then "Download Tiny (EN)" beneath it
+ * restating the name. Six models filled the screen with twelve rows and the
+ * eye had to pair them up. One row, with the action in the trailing slot, says
+ * the same thing in half the space.
+ *
+ * The trailing slot holds one thing at a time, chosen by state: a checkmark
+ * when this is the selected model, otherwise the action that applies. The
+ * selected model shows no Remove — deleting the thing currently in use is not
+ * an action worth offering.
+ */
+function ManagedRow({
+  title,
+  meta,
+  active = false,
+  action,
+  onAction,
+  last = false,
+  onPress,
+}: {
+  title: string;
+  meta?: string;
+  active?: boolean;
+  action?: 'download' | 'remove' | null;
+  onAction?: () => void;
+  last?: boolean;
+  onPress?: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={[
+        styles.row,
+        {
+          borderBottomColor: colors.line,
+          borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth,
+        },
+      ]}>
+      <Pressable
+        onPress={onPress}
+        disabled={!onPress}
+        accessibilityRole="radio"
+        accessibilityState={{ selected: active }}
+        style={({ pressed }) => [styles.rowBody, { opacity: pressed ? 0.55 : 1 }]}>
+        <Text
+          style={{
+            color: active ? colors.accent : colors.ink,
+            fontFamily: fonts.uiMedium,
+            fontSize: 15,
+          }}>
+          {title}
+        </Text>
+        {meta ? (
+          <Text
+            style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 12, lineHeight: 17 }}>
+            {meta}
+          </Text>
+        ) : null}
+      </Pressable>
+
+      {active ? (
+        <Check size={18} color={colors.accent} strokeWidth={2.2} />
+      ) : action ? (
+        <Pressable
+          onPress={onAction}
+          accessibilityRole="button"
+          accessibilityLabel={`${action === 'download' ? 'Download' : 'Remove'} ${title}`}
+          hitSlop={10}
+          style={({ pressed }) => ({ opacity: pressed ? 0.55 : 1, paddingLeft: space[3] })}>
+          <Text
+            style={{
+              // Remove is muted rather than accent: it is the destructive one,
+              // and accent here would shout louder than the thing it acts on.
+              color: action === 'download' ? colors.accent : colors.inkMuted,
+              fontFamily: fonts.uiMedium,
+              fontSize: 13,
+            }}>
+            {action === 'download' ? 'Download' : 'Remove'}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 /** A plain text action — download, remove, a legal link. */
 function TextAction({
   label,
@@ -338,18 +426,20 @@ export default function SettingsScreen() {
                 </Text>
               </View>
             </View>
-          ) : interlinearDownloaded ? (
-            <>
-              <Row
-                title="Interlinear"
-                description={`Downloaded · ${interlinearDbSizeLabel()}`}
-                active
-                onPress={() => {}}
-              />
-              <TextAction label="Remove" onPress={removeInterlinear} last />
-            </>
           ) : (
-            <TextAction label="Download interlinear" onPress={() => void downloadInterlinear()} last />
+            <ManagedRow
+              title="Interlinear"
+              meta={
+                interlinearDownloaded
+                  ? `Hebrew and Greek per word · ${interlinearDbSizeLabel()}`
+                  : 'Hebrew and Greek per word · optional download'
+              }
+              action={interlinearDownloaded ? 'remove' : 'download'}
+              onAction={
+                interlinearDownloaded ? removeInterlinear : () => void downloadInterlinear()
+              }
+              last
+            />
           )}
         </Section>
 
@@ -361,36 +451,27 @@ export default function SettingsScreen() {
           {WHISPER_MODELS.map((m, i) => {
             const downloaded = !!modelState[m.id];
             const busy = modelBusy === m.id;
-            const last = i === WHISPER_MODELS.length - 1;
+            const selected = whisperModel === m.id;
+            // m.blurb already leads with the approximate size, so appending the
+            // on-disk size printed two of them: "~142 MB · balanced … · 141 MB".
+            // Downloaded means the real figure is known, so it replaces the
+            // estimate rather than joining it.
+            const meta = busy
+              ? modelProgress
+              : downloaded
+                ? `${modelState[m.id]} · ${m.blurb.replace(/^~?[\d.]+\s*MB\s*·\s*/i, '')}`
+                : m.blurb;
             return (
-              <View key={m.id}>
-                <Row
-                  title={m.label}
-                  description={
-                    busy
-                      ? modelProgress
-                      : downloaded
-                        ? `${m.blurb} · ${modelState[m.id]}`
-                        : `${m.blurb} · not downloaded`
-                  }
-                  active={whisperModel === m.id}
-                  last={last && !downloaded && !busy}
-                  onPress={() => setWhisperModel(m.id)}
-                />
-                {busy ? null : downloaded ? (
-                  <TextAction
-                    label="Remove download"
-                    onPress={() => removeModel(m.id)}
-                    last={last}
-                  />
-                ) : (
-                  <TextAction
-                    label={`Download ${m.label}`}
-                    onPress={() => void downloadModel(m.id)}
-                    last={last}
-                  />
-                )}
-              </View>
+              <ManagedRow
+                key={m.id}
+                title={m.label}
+                meta={meta}
+                active={selected}
+                action={busy ? null : downloaded ? 'remove' : 'download'}
+                onAction={busy ? undefined : downloaded ? () => removeModel(m.id) : () => void downloadModel(m.id)}
+                onPress={downloaded ? () => setWhisperModel(m.id) : undefined}
+                last={i === WHISPER_MODELS.length - 1}
+              />
             );
           })}
         </Section>

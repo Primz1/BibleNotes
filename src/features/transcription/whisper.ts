@@ -14,6 +14,15 @@ export type TranscribeProgress = {
   message: string;
 };
 
+/**
+ * Present only so this stub matches the native module's shape — Expo Go and web
+ * both land here, and a missing export is a bundling error rather than a
+ * graceful degradation. There is no model on disk in either environment.
+ */
+export function getModelFile(_modelId: WhisperModelId): null {
+  return null;
+}
+
 export function isModelDownloaded(_modelId: WhisperModelId): boolean {
   return false;
 }

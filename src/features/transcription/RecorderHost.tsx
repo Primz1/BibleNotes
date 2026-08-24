@@ -20,25 +20,32 @@ import { userFacingError } from '@/src/utils/userFacingError';
 /** Below roughly 100 ms of audio there is nothing worth keeping. */
 const MIN_USEFUL_BYTES = 3200;
 
-type Props = {
-  /** Note the capture belongs to. */
-  noteId: string;
-};
-
 /**
- * The microphone, mounted once per note screen and never inside the split.
+ * The microphone, mounted exactly once for the whole app.
  *
  * Renders nothing. It exists purely so the audio stream and the WAV writer
- * outlive any particular pane: switching the bottom pane to Bible unmounts
- * `SermonAudioPanel`, and before this existed that killed the recording.
+ * outlive any particular pane or screen: switching the bottom pane to Bible
+ * unmounts `SermonAudioPanel`, and before this existed that killed the
+ * recording.
+ *
+ * It lives at the root rather than inside `note/[id]` because Expo Router
+ * mounts a fresh screen every time you navigate back to a note. A second host
+ * meant a second `useAudioStream` publishing its controls over the live one:
+ * pause and stop then dispatched to a host that had never started anything and
+ * returned early, the clock read that host's empty timers and sat at 0:00, and
+ * the original capture kept feeding the waveform from behind. One host for the
+ * process removes the whole class of bug — and with it the unmount teardown
+ * firing on ordinary navigation, which used to end and save the recording just
+ * because you stepped out of the note.
  *
  * Pause is implemented by dropping buffers rather than stopping the stream —
  * `expo-audio` has no native pause, and stopping would finalise the capture.
  * Holding the stream open costs a little battery and yields a seamless
  * resume with no gap or click in the WAV.
  */
-export function RecorderHost({ noteId }: Props) {
-  const setControls = useRecorderStore((s) => s.setControls);
+export function RecorderHost() {
+  const registerControls = useRecorderStore((s) => s.registerControls);
+  const releaseControls = useRecorderStore((s) => s.releaseControls);
   const beginSession = useRecorderStore((s) => s.beginSession);
   const setStatus = useRecorderStore((s) => s.setStatus);
   const setElapsed = useRecorderStore((s) => s.setElapsed);
@@ -54,8 +61,8 @@ export function RecorderHost({ noteId }: Props) {
   const bankedMsRef = useRef(0);
   const segmentStartRef = useRef(0);
   const lastLevelAtRef = useRef(0);
-  const noteIdRef = useRef(noteId);
-  noteIdRef.current = noteId;
+  /** Owner of the in-flight capture, claimed by `start` and held until it ends. */
+  const noteIdRef = useRef<string | null>(null);
 
   const { stream } = useAudioStream({
     sampleRate: SERMON_STREAM.sampleRate,
@@ -92,12 +99,18 @@ export function RecorderHost({ noteId }: Props) {
     bankedMsRef.current = 0;
     segmentStartRef.current = 0;
     writerRef.current = null;
+    noteIdRef.current = null;
   }, []);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (noteId: string) => {
+    // Read the store rather than the local ref: the ref only knows about this
+    // host, and the point of the guard is to refuse when *anything* is live.
+    if (useRecorderStore.getState().status !== 'idle') return;
     try {
+      noteIdRef.current = noteId;
       const { granted } = await requestRecordingPermissionsAsync();
       if (!granted) {
+        noteIdRef.current = null;
         setNotice({
           title: 'Microphone',
           message: 'Permission is required to record sermon audio.',
@@ -116,7 +129,7 @@ export function RecorderHost({ noteId }: Props) {
       lastLevelAtRef.current = 0;
       statusRef.current = 'recording';
       await stream.start();
-      beginSession(noteIdRef.current);
+      beginSession(noteId);
     } catch (e) {
       writerRef.current?.cancel();
       resetCapture();
@@ -150,7 +163,10 @@ export function RecorderHost({ noteId }: Props) {
     const writer = writerRef.current;
     const owner = noteIdRef.current;
     resetCapture();
-    endSession();
+    // Hold the session open through the finish rather than dropping straight to
+    // idle. The UI needs a state to show "Working…" against, and the buttons
+    // need one to stay disabled against while there is nothing left to drive.
+    setStatus('stopping');
 
     try {
       stream.stop();
@@ -159,7 +175,10 @@ export function RecorderHost({ noteId }: Props) {
       Sentry.captureException(e);
     }
 
-    if (!writer) return;
+    if (!writer || !owner) {
+      endSession();
+      return;
+    }
 
     try {
       if (writer.byteLength < MIN_USEFUL_BYTES) {
@@ -170,6 +189,7 @@ export function RecorderHost({ noteId }: Props) {
         });
         return;
       }
+      setStatus('saving');
       const { uri, durationMs } = writer.finalize();
       const saved = await saveRecordingToNote(owner, uri, durationMs || totalMs);
       setPending(saved);
@@ -180,15 +200,22 @@ export function RecorderHost({ noteId }: Props) {
         title: 'Recording failed',
         message: userFacingError(e, 'Couldn’t save the recording.'),
       });
+    } finally {
+      // Whatever happened above, the capture is over — never strand the UI in
+      // `stopping`/`saving` with no way back to a usable Record button.
+      endSession();
     }
-  }, [currentElapsed, endSession, resetCapture, setNotice, setPending, stream]);
+  }, [currentElapsed, endSession, resetCapture, setNotice, setPending, setStatus, stream]);
 
   // Publish the controls so any pane — or the mini indicator in the mode bar —
-  // can drive the mic without owning it.
+  // can drive the mic without owning it. Registration is ownership-aware in the
+  // store, and release only clears the slot if this exact handle still holds
+  // it, so a re-register mid-session can never orphan a live capture.
   useEffect(() => {
-    setControls({ start, pause, resume, stop });
-    return () => setControls(null);
-  }, [pause, resume, setControls, start, stop]);
+    const controls = { start, pause, resume, stop };
+    registerControls(controls);
+    return () => releaseControls(controls);
+  }, [pause, registerControls, releaseControls, resume, start, stop]);
 
   // Tick the visible clock. Only runs while a capture is live.
   const status = useRecorderStore((s) => s.status);
@@ -198,9 +225,11 @@ export function RecorderHost({ noteId }: Props) {
     return () => clearInterval(id);
   }, [status, currentElapsed, setElapsed]);
 
-  // Leaving the note mid-recording must not lose the audio. `finalize()` writes
-  // the WAV header synchronously, so the file on disk is complete before this
-  // frame ends; only the database row is finished asynchronously.
+  // Last-ditch salvage for the app itself going away mid-recording. At the root
+  // this no longer fires on navigation — leaving a note keeps the capture
+  // running — so it only runs on a genuine teardown. `finalize()` writes the
+  // WAV header synchronously, so the file on disk is complete before this frame
+  // ends; only the database row is finished asynchronously.
   useEffect(() => {
     return () => {
       if (statusRef.current === 'idle') return;
@@ -216,7 +245,7 @@ export function RecorderHost({ noteId }: Props) {
       void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(
         () => {}
       );
-      if (!writer) return;
+      if (!writer || !owner) return;
       if (writer.byteLength < MIN_USEFUL_BYTES) {
         writer.cancel();
         return;

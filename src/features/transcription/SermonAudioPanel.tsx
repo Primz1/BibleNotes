@@ -486,6 +486,7 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   return (
     <View style={styles.wrap}>
       <RecorderControls
+        noteId={noteId}
         canStart={
           !attachments.some(
             (a) => !a.transcript && !isLegacyCompressedAudioPath(a.localPath)

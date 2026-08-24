@@ -33,6 +33,8 @@ import {
   openInterlinearDbFile,
 } from '@/src/database/interlinear/download';
 import { LexiconSheet } from '@/src/features/lexicon/LexiconSheet';
+import { RecorderHost } from '@/src/features/transcription/RecorderHost';
+import { VersePreviewSheet } from '@/src/features/references/VersePreviewSheet';
 import { hydrateNoteUi } from '@/src/features/notes/noteUiStore';
 import { hydrateReaderPrefs } from '@/src/features/bible/readerPrefs';
 import {
@@ -208,6 +210,13 @@ function RootLayout() {
           <AppThemeProvider>
             <RootNav />
             <LexiconSheet />
+            {/* Light passage view for a tapped reference — one indexed read,
+                no chapter reader, no split-pane resize. */}
+            <VersePreviewSheet />
+            {/* One microphone for the process. Mounted here rather than in
+                note/[id] so navigating back to a note can't spawn a second
+                host that hijacks the live capture's controls. */}
+            <RecorderHost />
             <BackgroundHousekeeping />
           </AppThemeProvider>
         </BibleDbBridge>

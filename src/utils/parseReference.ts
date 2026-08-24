@@ -21,6 +21,10 @@ export function parseReference(input: string): ParsedReference | null {
   const normalized = raw
     .replace(/[–—]/g, '-')
     .replace(/[,;]/g, ' ')
+    // "ps18v2", "john 3 v 16", "matt7vs24" — a `v` between two numbers is a
+    // verse separator, never part of a book name (no book ends in v). This is
+    // how references get typed live during a sermon.
+    .replace(/(\d)\s*(?:vv|v|vss|vs|verses|verse|ver)\s*\.?\s*(\d)/gi, '$1:$2')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -76,22 +80,99 @@ export function parseReference(input: string): ParsedReference | null {
   return null;
 }
 
-/** Scan free text for the last scripture-like span (for inline detection). */
+/**
+ * Scan free text for the last scripture-like span (for inline detection).
+ *
+ * Shares one scanner with `scanReferenceRanges` so detection and marking can
+ * never disagree about what counts as a reference.
+ */
 export function detectReferenceInText(text: string): ParsedReference | null {
-  const pattern =
-    /(?:(?:[1-3]|I{1,3})\s*)?[A-Za-z][A-Za-z.]*(?:\s+[A-Za-z]+)?\s*\d+(?:\s*[:\s]\s*\d+(?:\s*[-–—]\s*\d+)?)?/g;
-  let last: ParsedReference | null = null;
+  const hits = scanReferenceRanges(text);
+  return hits.length ? hits[hits.length - 1].ref : null;
+}
+
+/** A scripture reference found in free text, with its exact span. */
+export type ReferenceHit = {
+  /** Index of the first character of the reference in the source text. */
+  start: number;
+  /** Index one past the last character. */
+  end: number;
+  ref: ParsedReference;
+};
+
+/**
+ * The scanning pattern shared by detection and span-finding.
+ *
+ * The trailing `(?![A-Za-z])` matters more than it looks. Without it, "you act
+ * 1sam30:8" matches "act 1" first — "act" resolves to Acts, and the `1` that
+ * belongs to `1sam` is swallowed — so the reference the user actually wrote is
+ * never seen. Refusing to end a match on a digit that is glued to a letter
+ * forces the scanner to give that `1` back and match `1sam30:8` whole.
+ */
+function referenceScanner(): RegExp {
+  return /(?:(?:[1-3]|I{1,3})\s*)?[A-Za-z][A-Za-z.]*(?:\s+[A-Za-z]+)?\s*\d+(?:\s*[:vV\s]\s*\d+(?:\s*[-–—]\s*\d+)?)?(?![A-Za-z])/g;
+}
+
+/**
+ * Every scripture reference in `text`, with character offsets.
+ *
+ * Same candidate scan as `detectReferenceInText`, but it reports *where* each
+ * reference sits so a span can be marked in place. The scanning regex is
+ * greedy about book-name words and can swallow a preceding ordinary word
+ * ("in John 3:16"), so each candidate is retried with leading words trimmed —
+ * and the reported `start` moves with the trim.
+ */
+export function scanReferenceRanges(text: string): ReferenceHit[] {
+  const pattern = referenceScanner();
+  const hits: ReferenceHit[] = [];
   let m: RegExpExecArray | null;
+
   while ((m = pattern.exec(text)) !== null) {
-    // The scanning regex is greedy about "book name" words and can swallow a
-    // preceding non-book word (e.g. "in John 3:16" matched as one candidate).
-    // Retry with leading words trimmed off until it resolves or runs out.
-    const words = m[0].split(/\s+/);
-    let parsed: ParsedReference | null = null;
-    for (let start = 0; start < words.length && !parsed; start++) {
-      parsed = parseReference(words.slice(start).join(' '));
+    const whole = m[0];
+    if (!whole.trim()) continue;
+
+    // Offsets of each word inside `whole`, so trimming a leading word moves
+    // `start` by the real amount even with irregular spacing.
+    const wordStarts: number[] = [];
+    const words = /\S+/g;
+    let w: RegExpExecArray | null;
+    while ((w = words.exec(whole)) !== null) wordStarts.push(w.index);
+
+    for (const offset of wordStarts) {
+      const candidate = whole.slice(offset);
+      const ref = parseReference(candidate);
+      if (!ref) continue;
+      hits.push({
+        start: m.index + offset,
+        end: m.index + whole.length,
+        ref,
+      });
+      break;
     }
-    if (parsed) last = parsed;
   }
-  return last;
+
+  return hits;
+}
+
+/**
+ * The reference the caret is "on" — the one it sits inside, or failing that
+ * the nearest one that ends at or before it.
+ *
+ * Pressing the verse button after typing `1sam30:8` should mark that
+ * reference, so a reference ending exactly at the caret is the primary case.
+ */
+export function findReferenceNearCaret(text: string, caret: number): ReferenceHit | null {
+  const hits = scanReferenceRanges(text);
+  if (!hits.length) return null;
+
+  const containing = hits.find((h) => caret >= h.start && caret <= h.end);
+  if (containing) return containing;
+
+  let best: ReferenceHit | null = null;
+  for (const h of hits) {
+    if (h.end <= caret && (!best || h.end > best.end)) best = h;
+  }
+  // Caret before every reference on the line (e.g. at the very start) — fall
+  // back to the first, so the button still does something sensible.
+  return best ?? hits[0];
 }

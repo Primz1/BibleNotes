@@ -108,13 +108,10 @@ export function convertBlockToType(
         note: block.type === 'scripture' ? block.note ?? text : text,
       };
     }
-    case 'noteLink':
-      return {
-        id: block.id,
-        type: 'noteLink',
-        targetId: block.type === 'noteLink' ? block.targetId : '',
-        label: text,
-      };
+    case 'verseMark':
+      // Not a conversion — marking a verse tags a span of the line and leaves
+      // the block exactly as it is.
+      return block;
   }
 }
 

@@ -25,6 +25,13 @@ export async function findNoteIdByTitle(
   return row?.id ?? null;
 }
 
+/**
+ * Resolve a title to a note, creating one if it doesn't exist.
+ *
+ * Call this only from a path the user has explicitly confirmed. It is
+ * deliberately *not* used by `syncLinksFromLabels`: creating on save is what
+ * filled the notes list with one-letter fragments of half-typed link labels.
+ */
 export async function findOrCreateNoteByTitle(
   db: SQLiteDatabase,
   title: string
@@ -73,17 +80,33 @@ export async function getOutLinks(
   );
 }
 
-/** Sync [[wiki links]] from document labels into note_links. */
+/**
+ * Sync [[wiki links]] from document labels into note_links.
+ *
+ * Links only ever *resolve* here — they never create. This runs on every
+ * autosave, so creating a note for each label meant typing `[[Faith]]` one
+ * character at a time left behind notes called `F`, `Fa`, `Fai`, `Fait`… A
+ * label with no matching note simply stays unresolved and is returned, so the
+ * caller can offer to create it as a deliberate, confirmed action.
+ *
+ * @returns the labels that matched no existing note.
+ */
 export async function syncLinksFromLabels(
   db: SQLiteDatabase,
   sourceId: string,
   labels: string[]
-): Promise<void> {
+): Promise<string[]> {
   await db.runAsync(`DELETE FROM note_links WHERE source_id = ?`, [sourceId]);
+  const unresolved: string[] = [];
   for (const label of labels) {
     const clean = label.replace(/^\[\[|\]\]$/g, '').trim();
     if (!clean) continue;
-    const targetId = await findOrCreateNoteByTitle(db, clean);
+    const targetId = await findNoteIdByTitle(db, clean);
+    if (!targetId) {
+      unresolved.push(clean);
+      continue;
+    }
     await upsertNoteLink(db, sourceId, targetId);
   }
+  return unresolved;
 }

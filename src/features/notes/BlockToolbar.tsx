@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
+  Bookmark,
   CheckSquare,
   ChevronLeft,
-  Link2,
   List,
   Redo2,
   Underline,
@@ -30,7 +30,11 @@ export type BlockInsertType =
   | 'checklist'
   | 'quote'
   | 'scripture'
-  | 'noteLink';
+  /**
+   * Mark the reference already typed on this line as a verse, in place.
+   * Unlike `scripture`, it inserts nothing — the words stay editable text.
+   */
+  | 'verseMark';
 
 export type FormatOptions = {
   listStyle?: BulletListStyle;
@@ -131,9 +135,9 @@ export function BlockToolbar({
       ),
     },
     {
-      key: 'noteLink',
-      label: 'Note link',
-      node: <Link2 size={18} color={iconColor} strokeWidth={1.75} />,
+      key: 'verseMark',
+      label: 'Make verse',
+      node: <Bookmark size={18} color={iconColor} strokeWidth={1.75} />,
     },
   ];
 

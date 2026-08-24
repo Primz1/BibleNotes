@@ -12,6 +12,7 @@ import { Mic, Pause, Play, Square } from 'lucide-react-native';
 import { levelToBarHeight } from '@/src/features/transcription/audioLevel';
 import {
   formatClock,
+  isFinishing,
   useRecorderStore,
   WAVEFORM_BARS,
 } from '@/src/features/transcription/recorderStore';
@@ -22,6 +23,8 @@ const BAR_MIN_H = 3;
 const BAR_MAX_H = 34;
 
 type Props = {
+  /** Note this pane records against — passed through to the shared host. */
+  noteId: string;
   /** False when an untranscribed clip is already on the note. */
   canStart?: boolean;
 };
@@ -79,7 +82,7 @@ export function LiveDot({ active }: { active: boolean }) {
  * the controls the host published, which is what lets the same recording
  * survive a switch to the Bible pane.
  */
-export function RecorderControls({ canStart = true }: Props) {
+export function RecorderControls({ noteId, canStart = true }: Props) {
   const { colors } = useTheme();
   const status = useRecorderStore((s) => s.status);
   const elapsedMs = useRecorderStore((s) => s.elapsedMs);
@@ -89,6 +92,9 @@ export function RecorderControls({ canStart = true }: Props) {
 
   const idle = status === 'idle';
   const paused = status === 'paused';
+  // The capture is already over and being written out. Keep the card on screen
+  // so the stop doesn't feel like a crash, but let nothing be pressed.
+  const finishing = isFinishing(status);
 
   if (idle) {
     return (
@@ -102,7 +108,7 @@ export function RecorderControls({ canStart = true }: Props) {
               });
               return;
             }
-            void controls?.start();
+            void controls?.start(noteId);
           }}
           disabled={!controls}
           hitSlop={8}
@@ -131,15 +137,15 @@ export function RecorderControls({ canStart = true }: Props) {
         paused ? `Recording paused at ${formatClock(elapsedMs)}` : `Recording ${formatClock(elapsedMs)}`
       }>
       <View style={styles.cardHead}>
-        <LiveDot active={!paused} />
+        <LiveDot active={!paused && !finishing} />
         <Text
           style={{
-            color: paused ? colors.inkMuted : colors.accent,
+            color: paused || finishing ? colors.inkMuted : colors.accent,
             fontFamily: fonts.uiMedium,
             fontSize: 12,
             letterSpacing: 0.4,
           }}>
-          {paused ? 'Paused' : 'Recording'}
+          {finishing ? 'Saving…' : paused ? 'Paused' : 'Recording'}
         </Text>
         <Text
           style={{
@@ -152,17 +158,23 @@ export function RecorderControls({ canStart = true }: Props) {
         </Text>
       </View>
 
-      <Waveform levels={levels} muted={paused} />
+      <Waveform levels={levels} muted={paused || finishing} />
 
       <View style={styles.actions}>
         <Pressable
           onPress={() => (paused ? controls?.resume() : controls?.pause())}
+          disabled={finishing}
           hitSlop={8}
           accessibilityRole="button"
+          accessibilityState={{ disabled: finishing }}
           accessibilityLabel={paused ? 'Resume recording' : 'Pause recording'}
           style={({ pressed }) => [
             styles.actionBtn,
-            { borderColor: colors.line, backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
+            {
+              borderColor: colors.line,
+              backgroundColor: colors.surface,
+              opacity: finishing ? 0.35 : pressed ? 0.7 : 1,
+            },
           ]}>
           {paused ? (
             <Play size={15} color={colors.ink} fill={colors.ink} />
@@ -176,13 +188,15 @@ export function RecorderControls({ canStart = true }: Props) {
 
         <Pressable
           onPress={() => void controls?.stop()}
+          disabled={finishing}
           hitSlop={8}
           accessibilityRole="button"
+          accessibilityState={{ disabled: finishing }}
           accessibilityLabel="Stop recording and save"
           style={({ pressed }) => [
             styles.actionBtn,
             styles.stopBtn,
-            { backgroundColor: colors.accent, opacity: pressed ? 0.8 : 1 },
+            { backgroundColor: colors.accent, opacity: finishing ? 0.35 : pressed ? 0.8 : 1 },
           ]}>
           <Square size={13} color={colors.surface} fill={colors.surface} />
           <Text style={{ color: colors.surface, fontFamily: fonts.uiMedium, fontSize: 13 }}>

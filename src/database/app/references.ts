@@ -64,11 +64,25 @@ function mapRef(row: NoteReferenceRow): NoteReference {
   };
 }
 
+/**
+ * Every reference a note carries, from both shapes it can take.
+ *
+ * Legacy `scripture` blocks, and inline `ref` marks on ordinary lines — which
+ * are how references are written now. Missing the marks here would make an
+ * inline verse invisible to the Scripture Index and to the reader's "notes on
+ * this chapter", even though it is plainly a reference in the note.
+ */
 function collectScriptureLabels(blocks: Block[]): string[] {
   const out: string[] = [];
   for (const b of blocks) {
     if (b.type === 'scripture' && b.label?.trim()) {
       out.push(b.label.trim());
+    }
+    const marks = (b as { marks?: { type: string; label?: string }[] }).marks;
+    if (marks?.length) {
+      for (const m of marks) {
+        if (m.type === 'ref' && m.label?.trim()) out.push(m.label.trim());
+      }
     }
     if (b.type === 'section') {
       out.push(...collectScriptureLabels(b.children));

@@ -6,17 +6,27 @@ import {
   TextInput,
   View,
   type NativeSyntheticEvent,
+  type StyleProp,
   type TextInputKeyPressEventData,
   type TextInputSelectionChangeEventData,
+  type TextStyle,
 } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
 
-import type { Block, EditorDocument } from '@/src/types/blocks';
+import type { Block, EditorDocument, Mark } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
 import { RibbonVerse } from '@/src/features/references/RibbonVerse';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts, space, type as typeScale } from '@/src/theme/tokens';
-import { detectReferenceInText, parseReference } from '@/src/utils/parseReference';
+import { fonts, radius, space, type as typeScale } from '@/src/theme/tokens';
+import {
+  detectReferenceInText,
+  findReferenceNearCaret,
+  parseReference,
+  scanReferenceRanges,
+} from '@/src/utils/parseReference';
+import { addMark, remapMarks } from '@/src/utils/marks';
+import { MarkedText } from './MarkedText';
+import { useVersePreviewStore } from '@/src/features/references/versePreviewStore';
 import { BlockToolbar, type BlockInsertType, type FormatOptions } from './BlockToolbar';
 import {
   canInsertBlockType,
@@ -286,8 +296,10 @@ function createBlock(kind: BlockInsertType, opts?: FormatOptions): Block {
       return { id, type: 'quote', text: '' };
     case 'scripture':
       return { id, type: 'scripture', refId: id, label: '', note: '' };
-    case 'noteLink':
-      return { id, type: 'noteLink', targetId: '', label: '' };
+    case 'verseMark':
+      // Marking tags an existing span; it never creates a block. Callers
+      // handle it before they get here.
+      return { id, type: 'paragraph', text: '' };
   }
 }
 
@@ -320,6 +332,23 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   const attrCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editingScriptureRefId, setEditingScriptureRefId] = useState<string | null>(null);
   const [scriptureRefDraft, setScriptureRefDraft] = useState('');
+  /**
+   * Verse card armed for deletion.
+   *
+   * A verse used to vanish on the first Backspace out of its own empty
+   * "Write a note…" line — the one place your caret naturally sits after
+   * inserting it — so brushing the key silently destroyed the reference.
+   * Deleting an atomic card now takes two presses: the first arms it and shows
+   * it selected, the second removes it. Anything else you do disarms it.
+   */
+  const [armedScriptureId, setArmedScriptureId] = useState<string | null>(null);
+  /**
+   * Which line is being edited, as state rather than only a ref.
+   *
+   * A line carrying marks renders as styled `Text` when it is not focused and
+   * as the ordinary `TextInput` when it is, so this has to drive rendering.
+   */
+  const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const referenceCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -433,6 +462,17 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
 
       const focusId = focusedBlockIdRef.current;
       const focused = focusId ? findBlock(documentRef.current.blocks, focusId) : null;
+
+      // Marking a verse changes no block structure at all — it tags a span of
+      // the line you're already on. Handle it before any of the convert /
+      // insert machinery below, none of which applies.
+      if (kind === 'verseMark') {
+        if (!focusId) return;
+        if (!markVerseAtCaret(focusId)) {
+          setSuggestion(null);
+        }
+        return;
+      }
 
       if (focused && isTextCapable(focused)) {
         if (focused.type === kind) {
@@ -611,20 +651,154 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     setFocusTick((t) => t + 1);
   }, [guardPrune]);
 
+  const syncSelectionOnType = useCallback((blockId: string, prevText: string, nextText: string) => {
+    const sel = selectionRef.current.get(blockId);
+    // Typing at end often skips selection events on Android — keep caret in sync.
+    if (
+      sel &&
+      sel.start === sel.end &&
+      sel.start === prevText.length &&
+      nextText.length > prevText.length &&
+      nextText.startsWith(prevText)
+    ) {
+      selectionRef.current.set(blockId, {
+        start: nextText.length,
+        end: nextText.length,
+      });
+    }
+  }, []);
+
+  /**
+   * The one place a text-capable block's text changes.
+   *
+   * Every block type used to write its own `updateBlock`, which is fine until
+   * marks exist — then each of them would need to remap offsets, and the one
+   * that forgot would leave a reference tinting the wrong characters.
+   */
+  const applyTextEdit = useCallback(
+    (blockId: string, prevText: string, nextText: string) => {
+      syncSelectionOnType(blockId, prevText, nextText);
+      setBlocks(
+        updateBlock(documentRef.current.blocks, blockId, (b) => {
+          const next = setTextCapableText(b, nextText) as Block & { marks?: Mark[] };
+          const marks = remapMarks(next.marks, prevText, nextText);
+          if (marks.length) return { ...next, marks };
+          if (!next.marks) return next;
+          const { marks: _dropped, ...rest } = next;
+          return rest as Block;
+        })
+      );
+    },
+    [setBlocks, syncSelectionOnType]
+  );
+
+  /**
+   * Open a marked reference in the light passage sheet.
+   *
+   * One indexed read, no chapter reader, no pane resize. Reading the full
+   * chapter is a button inside the sheet rather than the cost of every tap.
+   */
+  const openMarkedRef = useCallback((mark: Extract<Mark, { type: 'ref' }>) => {
+    const parsed = parseReference(mark.label);
+    if (!parsed) return;
+    useVersePreviewStore.getState().open({
+      label: parsed.label,
+      bookId: parsed.bookId,
+      chapter: parsed.chapter,
+      verseStart: parsed.verseStart,
+      verseEnd: parsed.verseEnd ?? null,
+    });
+  }, []);
+
+  /**
+   * Turn the reference nearest the caret into a marked verse.
+   *
+   * Deliberately a mark on the text rather than a `scripture` block: the
+   * characters stay in the line, so the verse reads inline mid-sentence and
+   * Backspace takes it away like any other text.
+   */
+  const markVerseAtCaret = useCallback(
+    (blockId: string): boolean => {
+      const block = findBlock(documentRef.current.blocks, blockId);
+      if (!block || !isTextCapable(block)) return false;
+
+      const text = getBlockText(block);
+      if (!text.trim()) return false;
+
+      const sel = selectionRef.current.get(blockId);
+      const caret = sel && sel.start === sel.end ? sel.start : text.length;
+      const hit = findReferenceNearCaret(text, caret);
+      if (!hit) return false;
+
+      setBlocks(
+        updateBlock(documentRef.current.blocks, blockId, (b) => {
+          const current = b as Block & { marks?: Mark[] };
+          const marks = addMark(
+            current.marks,
+            { type: 'ref', start: hit.start, end: hit.end, label: hit.ref.label },
+            text.length
+          );
+          return { ...current, marks } as Block;
+        })
+      );
+      return true;
+    },
+    [setBlocks]
+  );
+
+  /**
+   * The read-only face of a marked line, or null to render the input as usual.
+   *
+   * Only a line that actually carries marks and isn't being edited swaps out,
+   * so ordinary paragraphs keep exact tap-to-caret placement.
+   */
+  const markedDisplay = useCallback(
+    (block: Block, style: StyleProp<TextStyle>) => {
+      const marks = (block as Block & { marks?: Mark[] }).marks;
+      if (!marks?.length || focusedBlockId === block.id) return null;
+      return (
+        <MarkedText
+          text={getBlockText(block)}
+          marks={marks}
+          style={style}
+          onEditAt={(caret) => {
+            setFocusedBlockId(block.id);
+            requestFocus(block.id, caret);
+          }}
+          onOpenRef={openMarkedRef}
+        />
+      );
+    },
+    [focusedBlockId, openMarkedRef, requestFocus]
+  );
+
   const handleBackspaceAtStart = useCallback(
     (blockId: string) => {
       const sel = selectionRef.current.get(blockId);
       if (sel && (sel.start !== 0 || sel.end !== 0)) return;
 
+      // A verse sitting directly above the caret gets the same two-step as the
+      // card's own note line: arm first, delete on the next press. Backspacing
+      // into an atomic card is the other way a reference used to disappear
+      // without ever being selected.
+      const flat = collectTextCapable(documentRef.current.blocks);
+      const idx = flat.findIndex((b) => b.id === blockId);
+      const prev = idx > 0 ? flat[idx - 1] : null;
+      if (prev?.type === 'scripture' && armedScriptureId !== prev.id) {
+        setArmedScriptureId(prev.id);
+        return;
+      }
+
       const result = backspaceAtBlockStart(documentRef.current.blocks, blockId);
       if (!result) return;
 
+      setArmedScriptureId(null);
       if (result.focusId) {
         requestFocus(result.focusId, result.caret);
       }
       setBlocks(result.blocks);
     },
-    [requestFocus, setBlocks]
+    [armedScriptureId, requestFocus, setBlocks]
   );
 
   /** Apply a FormatEnterPlan (create next bullet, unwrap, etc.) and focus. */
@@ -716,22 +890,6 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     [applyFormatEnterPlan]
   );
 
-  const syncSelectionOnType = useCallback((blockId: string, prevText: string, nextText: string) => {
-    const sel = selectionRef.current.get(blockId);
-    // Typing at end often skips selection events on Android — keep caret in sync.
-    if (
-      sel &&
-      sel.start === sel.end &&
-      sel.start === prevText.length &&
-      nextText.length > prevText.length &&
-      nextText.startsWith(prevText)
-    ) {
-      selectionRef.current.set(blockId, {
-        start: nextText.length,
-        end: nextText.length,
-      });
-    }
-  }, []);
 
   const bindInput = useCallback(
     (blockId: string) => ({
@@ -741,6 +899,10 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       },
       onFocus: () => {
         focusedBlockIdRef.current = blockId;
+        setFocusedBlockId(blockId);
+        // Moving the caret anywhere else disarms a verse — arming is a
+        // momentary "this is what Backspace will take", not a mode.
+        setArmedScriptureId((cur) => (cur && cur !== blockId ? null : cur));
         if (autoFocusId === blockId) setAutoFocusId(null);
         if (pruneGuardRef.current.has(blockId)) releasePruneGuard(blockId);
         onEngageRef.current?.();
@@ -757,36 +919,62 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           return;
         }
         const sel = selectionRef.current.get(blockId);
-        // Empty field often has no selection update yet — treat as start
-        if (sel && (sel.start !== 0 || sel.end !== 0)) return;
+        if (sel) {
+          if (sel.start !== 0 || sel.end !== 0) return;
+        } else if (block && getBlockText(block).length > 0) {
+          // No caret on record but there is text to delete. Android skips
+          // selection events after plain typing, and assuming "start" here
+          // stripped the list marker while the letters were still on the line
+          // — you'd delete one character and lose the number. Defer to the
+          // native delete; the caret will be known by the time it matters.
+          return;
+        }
+        // Empty field often has no selection update yet — treat as start.
         handleBackspaceAtStart(blockId);
       },
-      onBlur: () => pruneIfUnused(blockId),
+      onBlur: () => {
+        setFocusedBlockId((cur) => (cur === blockId ? null : cur));
+        pruneIfUnused(blockId);
+      },
     }),
     [autoFocusId, handleBackspaceAtStart, pruneIfUnused, releasePruneGuard]
   );
 
+  /**
+   * Accept the "mark as verse" suggestion — in place.
+   *
+   * This used to lift the reference out of your sentence into its own
+   * `scripture` block, stripping the words from the line and pushing the rest
+   * of the sentence below the card. Marking leaves every character where it
+   * was: the reference stays part of the line you wrote.
+   */
   const convertToScripture = useCallback(
     (blockId: string, label: string) => {
-    const next = documentRef.current.blocks.flatMap((b) => {
-      if (b.id !== blockId) return [b];
-      const scripture: Block = {
-        id: createBlockId(),
-        type: 'scripture',
-        refId: createBlockId(),
-        label,
-      };
-      const remainder =
-        b.type === 'paragraph' || b.type === 'heading'
-          ? b.text.replace(new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').trim()
-          : '';
-      if (remainder && (b.type === 'paragraph' || b.type === 'heading')) {
-        return [scripture, { ...b, text: remainder }];
+      const block = findBlock(documentRef.current.blocks, blockId);
+      if (!block || !isTextCapable(block)) return;
+      const text = getBlockText(block);
+
+      const hits = scanReferenceRanges(text).filter((h) => h.ref.label === label);
+      const hit = hits[hits.length - 1];
+      if (!hit) {
+        setSuggestion(null);
+        return;
       }
-      return [scripture];
-    });
-    setBlocks(next);
-    setSuggestion(null);
+
+      setBlocks(
+        updateBlock(documentRef.current.blocks, blockId, (b) => {
+          const current = b as Block & { marks?: Mark[] };
+          return {
+            ...current,
+            marks: addMark(
+              current.marks,
+              { type: 'ref', start: hit.start, end: hit.end, label: hit.ref.label },
+              text.length
+            ),
+          } as Block;
+        })
+      );
+      setSuggestion(null);
     },
     [setBlocks]
   );
@@ -862,27 +1050,50 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           focusedBlockIdRef.current = null;
         }
         setEditingScriptureRefId(null);
+        setArmedScriptureId(null);
         setBlocks(nextBlocks);
         setFocusTick((t) => t + 1);
       };
 
+      const armed = armedScriptureId === block.id;
+
       return (
-        <View key={block.id} style={{ marginLeft: padLeft, marginTop: space[2] }}>
+        <View
+          key={block.id}
+          style={[
+            { marginLeft: padLeft, marginTop: space[2] },
+            // Selection reads as a wash plus a left rule, never an underline —
+            // an underline in accent would collide with the red-letter and
+            // reference treatments that already own that colour.
+            armed && {
+              backgroundColor: colors.accentTint,
+              borderLeftColor: colors.accent,
+              borderLeftWidth: 2,
+              borderRadius: radius.card,
+              paddingLeft: 10,
+              paddingRight: 8,
+              paddingVertical: 6,
+              marginLeft: padLeft - 10,
+            },
+          ]}
+          accessibilityState={{ selected: armed }}>
           <TextInput
             {...inputBind}
             value={note}
-            onChangeText={(nextNote) =>
+            onChangeText={(nextNote) => {
+              setArmedScriptureId(null);
               setBlocks(
                 updateBlock(document.blocks, block.id, (b) =>
                   b.type === 'scripture' ? { ...b, note: nextNote } : b
                 )
-              )
-            }
+              );
+            }}
             onKeyPress={(e) => {
               if (e.nativeEvent.key !== 'Backspace') return;
-              if (note.length === 0) {
-                deleteScripture();
-              }
+              if (note.length > 0) return;
+              // Two-step: arm on the first press, delete on the second.
+              if (armed) deleteScripture();
+              else setArmedScriptureId(block.id);
             }}
             placeholder="Write a note…"
             placeholderTextColor={colors.inkFaint}
@@ -939,13 +1150,19 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
               style={[styles.scriptureEdit, { color: colors.accent, fontFamily: fonts.uiMedium }]}
             />
           ) : (
+            // Bounded to the card itself — `alignSelf: 'flex-start'` keeps this
+            // from stretching the full width of the note and swallowing taps
+            // that were aimed at the text beside it.
             <Pressable
+              onPress={() => setArmedScriptureId(armed ? null : block.id)}
               onLongPress={() => {
+                setArmedScriptureId(null);
                 setEditingScriptureRefId(block.id);
                 setScriptureRefDraft(displayLabel);
               }}
               delayLongPress={350}
-              accessibilityHint="Long-press to edit the scripture reference">
+              style={{ alignSelf: 'flex-start' }}
+              accessibilityHint="Tap to select this verse, then Backspace to remove it. Long-press to edit the reference.">
               <RibbonVerse label={displayLabel} />
             </Pressable>
           )}
@@ -982,12 +1199,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 // Locked duplicate Enter — keep document text (no newline).
                 return;
               }
-              syncSelectionOnType(block.id, block.text, text);
-              setBlocks(
-                updateBlock(document.blocks, block.id, (b) =>
-                  b.type === 'checklist' ? { ...b, text } : b
-                )
-              );
+              applyTextEdit(block.id, block.text, text);
             }}
             onSubmitEditing={() => handleFormatSubmit(block.id)}
             submitBehavior="submit"
@@ -1023,31 +1235,31 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
             ]}>
             {marker}
           </Text>
-          <TextInput
-            {...inputBind}
-            value={block.text}
-            autoFocus={autoFocusId === block.id}
-            onChangeText={(text) => {
-              if (text.includes('\n')) {
-                if (handleFormattedTextChange(block.id, text)) return;
-                return;
-              }
-              syncSelectionOnType(block.id, block.text, text);
-              setBlocks(
-                updateBlock(document.blocks, block.id, (b) =>
-                  b.type === 'bullet' ? { ...b, text } : b
-                )
-              );
-            }}
-            onSubmitEditing={() => handleFormatSubmit(block.id)}
-            submitBehavior="submit"
-            returnKeyType="next"
-            placeholder="List item"
-            placeholderTextColor={colors.inkFaint}
-            multiline
-            textAlignVertical="top"
-            style={[styles.uiInput, { color: colors.ink, fontFamily: fonts.ui }]}
-          />
+          {markedDisplay(block, [
+            styles.uiInput,
+            { color: colors.ink, fontFamily: fonts.ui },
+          ]) ?? (
+            <TextInput
+              {...inputBind}
+              value={block.text}
+              autoFocus={autoFocusId === block.id}
+              onChangeText={(text) => {
+                if (text.includes('\n')) {
+                  if (handleFormattedTextChange(block.id, text)) return;
+                  return;
+                }
+                applyTextEdit(block.id, block.text, text);
+              }}
+              onSubmitEditing={() => handleFormatSubmit(block.id)}
+              submitBehavior="submit"
+              returnKeyType="next"
+              placeholder="List item"
+              placeholderTextColor={colors.inkFaint}
+              multiline
+              textAlignVertical="top"
+              style={[styles.uiInput, { color: colors.ink, fontFamily: fonts.ui }]}
+            />
+          )}
         </View>
       );
     }
@@ -1074,11 +1286,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
             value={block.text}
             onChangeText={(text) => {
               if (handleFormattedTextChange(block.id, text)) return;
-              setBlocks(
-                updateBlock(document.blocks, block.id, (b) =>
-                  b.type === 'quote' ? { ...b, text } : b
-                )
-              );
+              applyTextEdit(block.id, block.text, text);
             }}
             placeholder="Quote"
             placeholderTextColor={colors.inkFaint}
@@ -1144,19 +1352,27 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     }
 
     const isHeading = block.type === 'heading';
+    const bodyStyle: StyleProp<TextStyle> = [
+      isHeading ? styles.headingInput : styles.readingInput,
+      {
+        color: colors.ink,
+        fontFamily: isHeading ? fonts.uiSemiBold : fonts.reading,
+        marginTop: isHeading ? space[4] : space[2],
+      },
+      isHeading && block.type === 'heading'
+        ? headingTypeScale(getHeadingLevel(block))
+        : null,
+    ];
+    const display = markedDisplay(block, bodyStyle);
     return (
       <View key={block.id}>
+        {display ?? (
         <TextInput
           {...inputBind}
           value={block.text}
           onChangeText={(text) => {
             if (block.type === 'heading' && handleFormattedTextChange(block.id, text)) return;
-            setBlocks(
-              updateBlock(document.blocks, block.id, (b) => {
-                if (b.type === 'heading' || b.type === 'paragraph') return { ...b, text };
-                return b;
-              })
-            );
+            applyTextEdit(block.id, block.text, text);
             if (referenceCheckTimer.current) clearTimeout(referenceCheckTimer.current);
             referenceCheckTimer.current = setTimeout(() => {
               const hit = detectReferenceInText(text);
@@ -1198,18 +1414,9 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 autoFocus: autoFocusId === block.id,
               }
             : null)}
-          style={[
-            isHeading ? styles.headingInput : styles.readingInput,
-            {
-              color: colors.ink,
-              fontFamily: isHeading ? fonts.uiSemiBold : fonts.reading,
-              marginTop: isHeading ? space[4] : space[2],
-            },
-            isHeading && block.type === 'heading'
-              ? headingTypeScale(getHeadingLevel(block))
-              : null,
-          ]}
+          style={bodyStyle}
         />
+        )}
         {/* A drawn rule, not textDecorationLine: an underline on a multiline
             input would break per wrapped line instead of ruling the heading. */}
         {isHeading && block.type === 'heading' && block.underline ? (
@@ -1220,7 +1427,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
             onPress={() => convertToScripture(block.id, suggestion.label)}
             style={[styles.suggest, { backgroundColor: colors.accentTint }]}>
             <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 13 }}>
-              Insert {suggestion.label} as verse?
+              Mark {suggestion.label} as verse
             </Text>
           </Pressable>
         ) : null}
@@ -1262,6 +1469,9 @@ const styles = StyleSheet.create({
   readingInput: {
     ...typeScale.reading,
     padding: 0,
+    // Matches MarkedText, which stands in for this input on a marked line.
+    includeFontPadding: false,
+    textAlignVertical: 'top',
   },
   headingRule: {
     height: 2,
@@ -1273,11 +1483,15 @@ const styles = StyleSheet.create({
     fontSize: 17,
     lineHeight: 22,
     padding: 0,
+    includeFontPadding: false,
+    textAlignVertical: 'top',
   },
   uiInput: {
     ...typeScale.uiBody,
     flex: 1,
     padding: 0,
+    includeFontPadding: false,
+    textAlignVertical: 'top',
   },
   bulletMarker: {
     minWidth: 22,

@@ -88,6 +88,8 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const translation = useBibleStore((s) => s.translation);
   const setTranslation = useBibleStore((s) => s.setTranslation);
   const setPassage = useBibleStore((s) => s.setPassage);
+  const verseTarget = useBibleStore((s) => s.verse);
+  const clearVerseTarget = useBibleStore((s) => s.clearVerseTarget);
   const nextChapter = useBibleStore((s) => s.nextChapter);
   const prevChapter = useBibleStore((s) => s.prevChapter);
   const previousTranslationId = useReaderPrefsStore((s) => s.previousTranslationId);
@@ -144,6 +146,7 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   /** Drives the scrubber's fade — true while scrolling, false shortly after. */
   const scrollActive = useSharedValue(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadSeqRef = useRef(0);
 
   const book = getBookById(bookId);
   const hasLexicon = translation === 'BSB';
@@ -157,59 +160,76 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   );
 
   const load = useCallback(async () => {
+    const runId = ++loadSeqRef.current;
+    const isCurrentLoad = () => loadSeqRef.current === runId;
+
     setLoading(true);
     setLoadError(null);
     try {
       const db = await getBibleDb();
       const rows = await getVerses(db, { translation, bookId, chapter });
-      setVerses(rows);
-      if (translation === 'BSB' && rows.length) {
-        const map = await getVerseWordsForIds(
-          db,
-          rows.map((r) => r.id)
-        );
-        setWordsByVerse(map);
-      } else {
-        setWordsByVerse(new Map());
-      }
-
-      // One chapter-scoped query, next to the verse fetch — never per verse.
-      if (redLetterEnabled && supportsRedLetter(translation)) {
-        try {
-          setRedByVerse(await getRedLetterForChapter(db, bookId, chapter, translation));
-        } catch (e) {
-          // Reading must not break because red-letter is unavailable, but this
-          // must not be silent either: swallowing it is how a stale extracted
-          // database shipped looking like "red-letter simply doesn't work".
-          if (__DEV__) console.error('[red-letter]', e);
-          Sentry.captureException(e);
-          setRedByVerse(new Map());
-        }
-      } else {
-        setRedByVerse(new Map());
-      }
-
-      try {
-        const appDb = await getAppDb();
-        setNotesByVerse(await listNotesForChapter(appDb, bookId, chapter));
-      } catch (e) {
-        if (__DEV__) console.error(e);
-        setNotesByVerse(new Map());
-      }
+      let nextInterlinearVerses: InterlinearVerse[] = [];
 
       if (interlinear) {
         try {
           const idb = await getInterlinearDb();
-          const iv = await getInterlinearChapter(idb, bookId, chapter);
-          setInterlinearVerses(iv);
+          nextInterlinearVerses = await getInterlinearChapter(idb, bookId, chapter);
         } catch (e) {
           if (__DEV__) console.error(e);
-          setInterlinearVerses([]);
         }
-      } else {
-        setInterlinearVerses([]);
       }
+
+      if (!isCurrentLoad()) return;
+
+      setVerses(rows);
+      setWordsByVerse(new Map());
+      setNotesByVerse(new Map());
+      setRedByVerse(new Map());
+      setInterlinearVerses(interlinear ? nextInterlinearVerses : []);
+      setLoading(false);
+
+      const wordsPromise =
+        translation === 'BSB' && rows.length
+          ? getVerseWordsForIds(
+              db,
+              rows.map((r) => r.id)
+            ).catch((e) => {
+              if (__DEV__) console.error(e);
+              return new Map<number, VerseWord[]>();
+            })
+          : Promise.resolve(new Map<number, VerseWord[]>());
+
+      // One chapter-scoped query, next to the verse fetch — never per verse.
+      const redPromise =
+        redLetterEnabled && supportsRedLetter(translation)
+          ? getRedLetterForChapter(db, bookId, chapter, translation).catch((e) => {
+              // Reading must not break because red-letter is unavailable, but this
+              // must not be silent either: swallowing it is how a stale extracted
+              // database shipped looking like "red-letter simply doesn't work".
+              if (__DEV__) console.error('[red-letter]', e);
+              Sentry.captureException(e);
+              return new Map<number, string | null>();
+            })
+          : Promise.resolve(new Map<number, string | null>());
+
+      const notesPromise = getAppDb()
+        .then((appDb) => listNotesForChapter(appDb, bookId, chapter))
+        .catch((e) => {
+          if (__DEV__) console.error(e);
+          return new Map<number, NoteHit[]>();
+        });
+
+      const [words, red, notes] = await Promise.all([
+        wordsPromise,
+        redPromise,
+        notesPromise,
+      ]);
+      if (!isCurrentLoad()) return;
+      setWordsByVerse(words);
+      setRedByVerse(red);
+      setNotesByVerse(notes);
     } catch (e) {
+      if (!isCurrentLoad()) return;
       if (__DEV__) console.error(e);
       Sentry.captureException(e);
       setVerses([]);
@@ -218,7 +238,6 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       setRedByVerse(new Map());
       setInterlinearVerses([]);
       setLoadError(userFacingError(e, 'Couldn’t load this chapter. Try again.'));
-    } finally {
       setLoading(false);
     }
   }, [bookId, chapter, translation, interlinear, redLetterEnabled]);
@@ -434,6 +453,16 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
     rememberPosition(bookId, chapter);
     if (!interlinear) rememberTranslation(translation);
   }, [bookId, chapter, translation, interlinear, rememberPosition, rememberTranslation]);
+
+  // A verse asked for through the address (`setPassage(book, chapter, verse)`)
+  // becomes an ordinary pending jump. Before the address carried a verse, every
+  // reference opened its chapter at verse 1, which reads as "my verse didn't
+  // resolve" for anything that isn't verse 1.
+  useEffect(() => {
+    if (verseTarget == null) return;
+    setPendingVerse({ verse: verseTarget, mark: true });
+    clearVerseTarget();
+  }, [verseTarget, clearVerseTarget]);
 
   // A verse picked in the picker can only be scrolled to once its chapter has
   // actually loaded, so the request is parked until `verses` catches up.

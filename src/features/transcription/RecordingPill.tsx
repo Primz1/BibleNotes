@@ -2,7 +2,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Square } from 'lucide-react-native';
 
 import { LiveDot } from '@/src/features/transcription/RecorderControls';
-import { formatClock, useRecorderStore } from '@/src/features/transcription/recorderStore';
+import {
+  formatClock,
+  isFinishing,
+  useRecorderStore,
+} from '@/src/features/transcription/recorderStore';
 import { useTranscriptionStore } from '@/src/features/transcription/transcriptionStore';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius } from '@/src/theme/tokens';
@@ -63,6 +67,7 @@ export function RecordingPill({ onOpen }: Props) {
 
   if (status === 'idle') return null;
   const paused = status === 'paused';
+  const finishing = isFinishing(status);
 
   return (
     <View style={styles.anchor} pointerEvents="box-none">
@@ -78,7 +83,7 @@ export function RecordingPill({ onOpen }: Props) {
               : `Recording ${formatClock(elapsedMs)}. Open the audio pane.`
           }
           style={({ pressed }) => [styles.body, { opacity: pressed ? 0.7 : 1 }]}>
-          <LiveDot active={!paused} />
+          <LiveDot active={!paused && !finishing} />
           <Text style={{ color: colors.ink, fontFamily: fonts.mono, fontSize: 12 }}>
             {formatClock(elapsedMs)}
           </Text>
@@ -86,10 +91,15 @@ export function RecordingPill({ onOpen }: Props) {
 
         <Pressable
           onPress={() => void controls?.stop()}
+          disabled={finishing}
           hitSlop={8}
           accessibilityRole="button"
+          accessibilityState={{ disabled: finishing }}
           accessibilityLabel="Stop recording and save"
-          style={({ pressed }) => [styles.stop, { opacity: pressed ? 0.6 : 1 }]}>
+          style={({ pressed }) => [
+            styles.stop,
+            { opacity: finishing ? 0.35 : pressed ? 0.6 : 1 },
+          ]}>
           <Square size={11} color={colors.accent} fill={colors.accent} />
         </Pressable>
       </View>

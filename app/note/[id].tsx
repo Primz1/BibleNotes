@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   Keyboard,
   Platform,
   Pressable,
@@ -22,7 +23,12 @@ import { ThemeToggle } from '@/src/components/ThemeToggle';
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { InkSpinner } from '@/src/components/InkSpinner';
 import { getAppDb } from '@/src/database';
-import { getBacklinks, syncLinksFromLabels } from '@/src/database/app/links';
+import {
+  findOrCreateNoteByTitle,
+  getBacklinks,
+  syncLinksFromLabels,
+  upsertNoteLink,
+} from '@/src/database/app/links';
 import { useFoldersStore } from '@/src/features/folders/store';
 import { BlockEditor, type BlockEditorHandle } from '@/src/features/notes/BlockEditor';
 import { BlockToolbar, type BlockInsertType, type FormatOptions } from '@/src/features/notes/BlockToolbar';
@@ -31,7 +37,6 @@ import { noteHasScriptureRef } from '@/src/features/notes/scriptureRefs';
 import { hydrateNoteUi, useNoteUiStore } from '@/src/features/notes/noteUiStore';
 import { useNotesStore } from '@/src/features/notes/store';
 import { useEditorHistory } from '@/src/features/notes/useEditorHistory';
-import { RecorderHost } from '@/src/features/transcription/RecorderHost';
 import { TemplatePicker } from '@/src/features/sermon/TemplatePicker';
 import { getTemplate, type SermonTemplateId } from '@/src/features/sermon/templates';
 import { documentToHtml, documentToMarkdown } from '@/src/services/export';
@@ -101,11 +106,18 @@ export default function NoteEditorScreen() {
   const [speaker, setSpeaker] = useState('');
   const [document, setDocument] = useState<EditorDocument | null>(null);
   const [templateOpen, setTemplateOpen] = useState(false);
-  const [sheet, setSheet] = useState<'menu' | 'move' | 'delete' | 'notice' | 'bottom' | null>(
-    null
-  );
+  const [sheet, setSheet] = useState<
+    'menu' | 'move' | 'delete' | 'notice' | 'bottom' | 'createLink' | null
+  >(null);
   const [notice, setNotice] = useState({ title: '', message: '' });
   const [backlinks, setBacklinks] = useState<{ id: string; title: string }[]>([]);
+  /**
+   * [[link]] labels with no note behind them yet. Autosave no longer conjures
+   * one per label — that turned every keystroke inside the brackets into a
+   * throwaway note — so creating the target is an explicit, confirmed step.
+   */
+  const [unresolvedLinks, setUnresolvedLinks] = useState<string[]>([]);
+  const [pendingLinkLabel, setPendingLinkLabel] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [splitAreaHeight, setSplitAreaHeight] = useState(0);
   const [keyboardPad, setKeyboardPad] = useState(0);
@@ -135,6 +147,22 @@ export default function NoteEditorScreen() {
       onHide.remove();
     };
   }, []);
+
+  // Back closes the open bottom pane (Bible / Study / Audio) before it leaves
+  // the note. Without this, opening a pane to look something up was one back
+  // press from losing the note entirely — the panel is the thing back should
+  // undo, same as TopicBrowser and BibleReader already do for their own
+  // overlays. Re-registers whenever the mode changes, so a handler that opens
+  // *inside* the pane (e.g. TopicBrowser's own open-topic handler) still gets
+  // first refusal — BackHandler tries the most recently added listener first.
+  useEffect(() => {
+    if (bottomPaneMode === 'none') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setBottomPaneMode('none');
+      return true;
+    });
+    return () => sub.remove();
+  }, [bottomPaneMode, setBottomPaneMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -187,11 +215,36 @@ export default function NoteEditorScreen() {
       });
       if (next.content && activeNote) {
         const db = await getAppDb();
-        await syncLinksFromLabels(db, activeNote.id, collectLinkLabels(next.content.blocks));
+        const missing = await syncLinksFromLabels(
+          db,
+          activeNote.id,
+          collectLinkLabels(next.content.blocks)
+        );
+        setUnresolvedLinks(missing);
         setBacklinks(await getBacklinks(db, activeNote.id));
       }
     },
     [saveActiveNote, activeNote]
+  );
+
+  /** Confirmed creation of a [[link]] target. Never runs off autosave. */
+  const createLinkedNote = useCallback(
+    async (label: string) => {
+      if (!activeNote) return;
+      try {
+        const db = await getAppDb();
+        const targetId = await findOrCreateNoteByTitle(db, label);
+        await upsertNoteLink(db, activeNote.id, targetId);
+        setUnresolvedLinks((prev) => prev.filter((l) => l !== label));
+        setBacklinks(await getBacklinks(db, activeNote.id));
+        await useNotesStore.getState().loadNotes();
+      } catch (e) {
+        Sentry.captureException(e);
+        setNotice({ title: 'Link', message: userFacingError(e, 'Couldn’t create that note.') });
+        setSheet('notice');
+      }
+    },
+    [activeNote]
   );
 
   const scheduleSave = useCallback(
@@ -637,7 +690,42 @@ export default function NoteEditorScreen() {
                   </Pressable>
                 ))}
               </View>
-            ) : showWikiHint ? (
+            ) : null}
+
+            {unresolvedLinks.length > 0 ? (
+              <View style={{ paddingHorizontal: space[5], marginTop: space[4] }}>
+                <Text
+                  style={{
+                    color: colors.inkMuted,
+                    fontFamily: fonts.uiMedium,
+                    fontSize: 13,
+                  }}>
+                  Not created yet
+                </Text>
+                {unresolvedLinks.map((label) => (
+                  <Pressable
+                    key={label}
+                    onPress={() => {
+                      setPendingLinkLabel(label);
+                      setSheet('createLink');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Create a note titled ${label}`}>
+                    <Text
+                      style={{
+                        color: colors.accent,
+                        fontFamily: fonts.uiMedium,
+                        marginTop: 8,
+                        fontSize: 15,
+                      }}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            {showWikiHint ? (
               <Text
                 style={{
                   paddingHorizontal: space[5],
@@ -664,10 +752,6 @@ export default function NoteEditorScreen() {
           />
         </View>
       </View>
-
-      {/* The microphone lives here, above the split, so switching the bottom
-          pane to Bible or Study never interrupts a recording in progress. */}
-      <RecorderHost noteId={id} />
 
       <TemplatePicker
         visible={templateOpen}
@@ -700,6 +784,26 @@ export default function NoteEditorScreen() {
         title="Delete this note?"
         message="It will be removed from your device."
         actions={deleteActions}
+      />
+      <ActionSheet
+        visible={sheet === 'createLink'}
+        onClose={() => {
+          setSheet(null);
+          setPendingLinkLabel(null);
+        }}
+        title={`Create “${pendingLinkLabel ?? ''}”?`}
+        message="A new note with this title will be created and linked from here."
+        actions={[
+          {
+            label: 'Create note',
+            onPress: () => {
+              const label = pendingLinkLabel;
+              setSheet(null);
+              setPendingLinkLabel(null);
+              if (label) void createLinkedNote(label);
+            },
+          },
+        ]}
       />
       <ActionSheet
         visible={sheet === 'notice'}

@@ -18,7 +18,23 @@ export const WAVEFORM_BARS = 44;
 /** Minimum gap between level pushes, so a fast buffer callback can't thrash React. */
 export const LEVEL_INTERVAL_MS = 55;
 
-export type RecorderStatus = 'idle' | 'recording' | 'paused';
+/**
+ * `stopping` and `saving` exist so the UI can't offer a button that has
+ * nothing live behind it. Finalising the WAV and writing the attachment row
+ * take long enough to tap through, and without a status for them the controls
+ * stayed enabled while the capture was already gone.
+ */
+export type RecorderStatus = 'idle' | 'recording' | 'paused' | 'stopping' | 'saving';
+
+/** Audio is being captured right now — the only window where pause makes sense. */
+export function isCapturing(status: RecorderStatus): boolean {
+  return status === 'recording' || status === 'paused';
+}
+
+/** The recording is finishing; show progress but accept no further input. */
+export function isFinishing(status: RecorderStatus): boolean {
+  return status === 'stopping' || status === 'saving';
+}
 
 /**
  * Imperative handle registered by the host.
@@ -30,7 +46,12 @@ export type RecorderStatus = 'idle' | 'recording' | 'paused';
  * invoke them directly.
  */
 export type RecorderControls = {
-  start: () => Promise<void>;
+  /**
+   * The note to record against is passed in per call rather than baked into
+   * the host, because the host is mounted once at the root and outlives any
+   * particular note screen.
+   */
+  start: (noteId: string) => Promise<void>;
   pause: () => void;
   resume: () => void;
   stop: () => Promise<void>;
@@ -62,7 +83,8 @@ type RecorderState = {
   pending: PendingRecording | null;
   controls: RecorderControls | null;
 
-  setControls: (controls: RecorderControls | null) => void;
+  registerControls: (controls: RecorderControls) => void;
+  releaseControls: (controls: RecorderControls) => void;
   beginSession: (noteId: string) => void;
   setStatus: (status: RecorderStatus) => void;
   setElapsed: (ms: number) => void;
@@ -81,7 +103,17 @@ export const useRecorderStore = create<RecorderState>((set) => ({
   pending: null,
   controls: null,
 
-  setControls: (controls) => set({ controls }),
+  // Registration is ownership-aware. A second host that mounts mid-session
+  // must not take the slot: the live audio stream and the WAV writer belong to
+  // whoever is already registered, and handing its buttons to a fresh host is
+  // what used to leave pause and stop as silent no-ops.
+  registerControls: (controls) =>
+    set((s) => (s.controls && s.status !== 'idle' ? {} : { controls })),
+
+  // Only the current owner may vacate the slot. A late unmount releasing
+  // whatever happens to be there would blank out a live session's controls.
+  releaseControls: (controls) =>
+    set((s) => (s.controls === controls ? { controls: null } : {})),
 
   beginSession: (noteId) =>
     set({ status: 'recording', noteId, elapsedMs: 0, levels: emptyLevels(), notice: null }),

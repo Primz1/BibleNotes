@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Pressable,
-  ScrollView,
   StyleSheet,
   View,
   type LayoutChangeEvent,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -34,6 +34,24 @@ import { radius, space } from '@/src/theme/tokens';
 /** Handle strip height — matches the mockup grabber rail. */
 const DIVIDER_H = 24;
 
+/**
+ * Floor for the audio pane.
+ *
+ * The recorder is a docked strip that already collapses as far as it can — at
+ * its floor it has dropped the waveform and is nothing but status, meta and
+ * the two controls, which comes to 168px including its tray. Below that there
+ * is nothing left to give, so the pane itself has to stop shrinking or the
+ * buttons go under the mode bar.
+ *
+ * Only the audio pane needs this — Bible and Study scroll, so they degrade
+ * gracefully at any height.
+ */
+const AUDIO_PANE_MIN = 176;
+
+/** Fold-away / fold-back timing for the keyboard hand-off. */
+const COLLAPSE_MS = 200;
+const RESTORE_MS = 240;
+
 type Props = {
   noteId: string;
   document: EditorDocument;
@@ -43,7 +61,12 @@ type Props = {
   onRestoreDocument?: (doc: EditorDocument) => void;
   splitAreaHeight?: number;
   onSplitAreaLayout?: (e: LayoutChangeEvent) => void;
-  keyboardOffset?: number;
+  /**
+   * Soft keyboard is up. The split — bottom pane, handle and mode bar — folds
+   * away for the duration so the keyboard takes its place rather than
+   * stacking a third surface under the note. See `collapse` below.
+   */
+  keyboardOpen?: boolean;
   children: ReactNode;
 };
 
@@ -74,7 +97,7 @@ export function NoteBottomSplit({
   onAppendBlocks,
   onRestoreDocument,
   onSplitAreaLayout,
-  keyboardOffset = 0,
+  keyboardOpen = false,
   children,
 }: Props) {
   const { colors } = useTheme();
@@ -100,6 +123,28 @@ export function NoteBottomSplit({
   const containerH = useSharedValue(0);
   const dragStartRatio = useSharedValue(editorRatio);
   const [measuredH, setMeasuredH] = useState(0);
+  const [modeBarH, setModeBarH] = useState(0);
+
+  /**
+   * 0 = the split as the user left it, 1 = folded away for the keyboard.
+   *
+   * Typing and a tool pane are two different jobs and the phone only has room
+   * for one: with the keyboard up, the note, the pane and the mode bar were
+   * three stacked surfaces fighting over a few hundred pixels. So the bottom
+   * half slides down and out under the keyboard instead of being yanked off
+   * screen, and comes back the same way when the keyboard goes. Nothing
+   * unmounts — the pane keeps its state, its scroll position and, for audio,
+   * its live recorder. It is only hidden.
+   */
+  const collapse = useSharedValue(0);
+  const collapsed = keyboardOpen;
+
+  useEffect(() => {
+    collapse.value = withTiming(collapsed ? 1 : 0, {
+      duration: collapsed ? COLLAPSE_MS : RESTORE_MS,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [collapsed, collapse]);
 
   useEffect(() => {
     ratio.value = withSpring(editorRatio, {
@@ -121,12 +166,23 @@ export function NoteBottomSplit({
     (e: LayoutChangeEvent) => {
       const h = Math.round(e.nativeEvent.layout.height);
       if (h <= 0) return;
+      // The shared value takes every layout — it costs no render and keeps the
+      // panes tracking the region exactly while the mode bar folds. The state
+      // copy only decides whether there is room to split at all, so it moves
+      // in coarse steps: updating it per frame would re-render the Bible list
+      // or the recorder a dozen times during a 200ms fold.
       containerH.value = h;
-      setMeasuredH((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+      setMeasuredH((prev) => (Math.abs(prev - h) > 24 ? h : prev));
       onSplitAreaLayout?.(e);
     },
     [containerH, onSplitAreaLayout]
   );
+
+  const onModeBarLayout = useCallback((e: LayoutChangeEvent) => {
+    const h = Math.round(e.nativeEvent.layout.height);
+    if (h <= 0) return;
+    setModeBarH((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+  }, []);
 
   const pan = useMemo(
     () =>
@@ -166,19 +222,53 @@ export function NoteBottomSplit({
     [containerH, dragStartRatio, isDragging, liveRatio, persistRatio, ratio]
   );
 
+  // The floor has to be applied in every style that sizes the pane, and the
+  // arithmetic inlined in each: a worklet can capture a plain value like
+  // `audioMin` but not a shared helper function, which is the rule that took
+  // the Search tab down once.
+  const audioMin = mode === 'audio' ? AUDIO_PANE_MIN : 0;
+
   const topStyle = useAnimatedStyle(() => {
     const usable = Math.max(0, containerH.value - DIVIDER_H);
-    return { height: usable * ratio.value };
+    const bottom = Math.min(usable, Math.max(usable * (1 - ratio.value), audioMin));
+    // The editor yields, never the controls — it scrolls and keeps its caret
+    // in view, so losing height costs it far less than losing Stop costs the
+    // recorder mid-sermon. As the split folds, the note takes back both the
+    // handle and the pane in the same motion.
+    return { height: containerH.value - (DIVIDER_H + bottom) * (1 - collapse.value) };
   });
 
   const bottomStyle = useAnimatedStyle(() => {
     const usable = Math.max(0, containerH.value - DIVIDER_H);
-    return { height: usable * (1 - ratio.value) };
+    const bottom = Math.min(usable, Math.max(usable * (1 - ratio.value), audioMin));
+    return { height: bottom * (1 - collapse.value) };
   });
 
-  const dividerRestStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(isDragging.value ? 0.35 : 1, { duration: 120 }),
-  }));
+  /**
+   * The pane's content is held at its *uncollapsed* height and slides down
+   * inside the pane, which clips it. Letting it re-flow at every intermediate
+   * height instead would relayout a Bible list or a recorder strip on every
+   * frame — and the audio panel, which sizes its controls against the room it
+   * has, would visibly rearrange itself on the way out.
+   */
+  const bottomInnerStyle = useAnimatedStyle(() => {
+    const usable = Math.max(0, containerH.value - DIVIDER_H);
+    const bottom = Math.min(usable, Math.max(usable * (1 - ratio.value), audioMin));
+    const c = collapse.value;
+    return {
+      height: bottom,
+      opacity: 1 - c,
+      transform: [{ translateY: bottom * c * 0.5 }],
+    };
+  });
+
+  const dividerRestStyle = useAnimatedStyle(() => {
+    const c = collapse.value;
+    return {
+      height: DIVIDER_H * (1 - c),
+      opacity: withTiming((isDragging.value ? 0.35 : 1) * (1 - c), { duration: 120 }),
+    };
+  });
 
   const ghostDividerStyle = useAnimatedStyle(() => {
     const usable = Math.max(0, containerH.value - DIVIDER_H);
@@ -197,13 +287,30 @@ export function NoteBottomSplit({
     opacity: withTiming(isDragging.value ? 0.14 : 0, { duration: 120 }),
   }));
 
+  // The mode bar folds with the pane: it belongs to the split, not to the
+  // note, and leaving it stranded above the keyboard is exactly the third
+  // strip this is meant to remove. Its height is measured rather than
+  // hard-coded so it still folds cleanly at any font scale.
+  const modeBarStyle = useAnimatedStyle(
+    () => (modeBarH <= 0 ? {} : { height: modeBarH * (1 - collapse.value) }),
+    [modeBarH]
+  );
+
+  const modeBarInnerStyle = useAnimatedStyle(
+    () => ({
+      opacity: 1 - collapse.value,
+      transform: [{ translateY: modeBarH * collapse.value * 0.5 }],
+    }),
+    [modeBarH]
+  );
+
   const ready = measuredH >= PANE_MIN_HEIGHT * 2 + DIVIDER_H;
 
   return (
-    <View style={[styles.root, keyboardOffset > 0 ? { paddingBottom: keyboardOffset } : null]}>
+    <View style={styles.root}>
       <View style={styles.splitRegion} onLayout={onRegionLayout} collapsable={false}>
         {paneOpen && ready ? (
-          <View style={{ height: measuredH, overflow: 'hidden' }} collapsable={false}>
+          <View style={styles.splitInner} collapsable={false}>
             {/* Top: note — scrolls inside its allocated height. Stays fixed-size
                 during a drag; only relayouts once, on release. */}
             <Animated.View style={[styles.pane, topStyle]} collapsable={false}>
@@ -218,6 +325,7 @@ export function NoteBottomSplit({
                 the floating ghost handle below tracks the finger instead. */}
             <GestureDetector gesture={pan}>
               <Animated.View
+                pointerEvents={collapsed ? 'none' : 'auto'}
                 style={[
                   styles.divider,
                   {
@@ -235,21 +343,22 @@ export function NoteBottomSplit({
 
             {/* Bottom: bible / study / audio — independent scroll */}
             <Animated.View
+              pointerEvents={collapsed ? 'none' : 'auto'}
               style={[styles.pane, bottomStyle, { backgroundColor: colors.bg }]}
               collapsable={false}>
-              <View style={styles.paneBody}>
+              {/* No ScrollView around this one. The recorder is a docked
+                  strip that sizes itself against the pane, and inside a
+                  scroll view it cannot see how much room it has — which is
+                  how its buttons ended up clipped behind the mode bar
+                  whenever the keyboard shortened the pane. The panel scrolls
+                  its own list beneath the strip instead. */}
+              <Animated.View style={[styles.paneFill, bottomInnerStyle]}>
                 {mode === 'audio' ? (
-                  <ScrollView
-                    style={styles.paneScroll}
-                    keyboardShouldPersistTaps="handled"
-                    nestedScrollEnabled
-                    contentContainerStyle={{ paddingBottom: space[3] }}>
-                    <SermonAudioPanel
-                      noteId={noteId}
-                      document={document}
-                      onDocumentChange={onDocumentChange}
-                    />
-                  </ScrollView>
+                  <SermonAudioPanel
+                    noteId={noteId}
+                    document={document}
+                    onDocumentChange={onDocumentChange}
+                  />
                 ) : null}
                 {mode === 'bible' ? (
                   <BibleReader compact onInsertVerse={onInsertVerse} />
@@ -263,7 +372,7 @@ export function NoteBottomSplit({
                     onRestoreDocument={onRestoreDocument}
                   />
                 ) : null}
-              </View>
+              </Animated.View>
               <Animated.View
                 pointerEvents="none"
                 style={[styles.dim, { backgroundColor: colors.ink }, dimStyle]}
@@ -289,47 +398,54 @@ export function NoteBottomSplit({
         )}
       </View>
 
-      <View
-        style={[
-          styles.modeBar,
-          { borderTopColor: colors.line, backgroundColor: colors.surface },
-        ]}>
-        {/* Recording and transcription both stay visible from every pane. */}
-        {mode !== 'audio' ? <RecordingPill onOpen={() => setMode('audio')} /> : null}
-        <View
-          style={[styles.segment, { backgroundColor: colors.surfaceSunken }]}
-          accessibilityRole="tablist">
-          {MODES.map((m) => {
-            const active = mode === m.id;
-            const Icon = m.Icon;
-            return (
-              <Pressable
-                key={m.id}
-                onPress={() => setMode(m.id)}
-                hitSlop={4}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={m.label}
-                style={({ pressed }) => [
-                  styles.segmentItem,
-                  active
-                    ? {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.line,
-                      }
-                    : { borderColor: 'transparent' },
-                  { opacity: pressed && !active ? 0.7 : 1 },
-                ]}>
-                <Icon
-                  size={18}
-                  color={active ? colors.accent : colors.inkMuted}
-                  strokeWidth={active ? 2.1 : 1.75}
-                />
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
+      <Animated.View style={[styles.modeBarClip, modeBarStyle]}>
+        <Animated.View pointerEvents={collapsed ? 'none' : 'auto'} style={modeBarInnerStyle}>
+          <View
+            onLayout={onModeBarLayout}
+            style={[
+              styles.modeBar,
+              { borderTopColor: colors.line, backgroundColor: colors.surface },
+            ]}>
+            {/* Recording and transcription both stay visible from every pane.
+                While the keyboard is up this bar is folded away and the note
+                screen carries the same pill above the keys instead. */}
+            {mode !== 'audio' ? <RecordingPill onOpen={() => setMode('audio')} /> : null}
+            <View
+              style={[styles.segment, { backgroundColor: colors.surfaceSunken }]}
+              accessibilityRole="tablist">
+              {MODES.map((m) => {
+                const active = mode === m.id;
+                const Icon = m.Icon;
+                return (
+                  <Pressable
+                    key={m.id}
+                    onPress={() => setMode(m.id)}
+                    hitSlop={4}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={m.label}
+                    style={({ pressed }) => [
+                      styles.segmentItem,
+                      active
+                        ? {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.line,
+                          }
+                        : { borderColor: 'transparent' },
+                      { opacity: pressed && !active ? 0.7 : 1 },
+                    ]}>
+                    <Icon
+                      size={18}
+                      color={active ? colors.accent : colors.inkMuted}
+                      strokeWidth={active ? 2.1 : 1.75}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </Animated.View>
+      </Animated.View>
     </View>
   );
 }
@@ -344,6 +460,12 @@ const styles = StyleSheet.create({
     minHeight: 0,
     overflow: 'hidden',
   },
+  /** Fills the split region, so the panes follow it live as the bar folds. */
+  splitInner: {
+    flex: 1,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
   pane: {
     overflow: 'hidden',
   },
@@ -352,8 +474,13 @@ const styles = StyleSheet.create({
     minHeight: 0,
     overflow: 'hidden',
   },
-  paneScroll: {
-    flex: 1,
+  /** Pane content, held at full size while the pane itself clips it away. */
+  paneFill: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    overflow: 'hidden',
   },
   divider: {
     height: DIVIDER_H,
@@ -390,6 +517,9 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.18,
     shadowRadius: 6,
     elevation: 8,
+  },
+  modeBarClip: {
+    overflow: 'hidden',
   },
   modeBar: {
     alignItems: 'center',

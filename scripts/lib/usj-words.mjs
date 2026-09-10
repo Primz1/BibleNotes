@@ -113,6 +113,30 @@ export function stripSupplied(surface) {
 }
 
 /**
+ * "(vvv" -- a placeholder glued directly onto opening punctuation, no space
+ * between them -- would otherwise survive a whitespace split as one token.
+ * Inserting the space lets the placeholder be dropped while the punctuation
+ * (real content) is kept. Shared by `expandSpan` and `cleanGlossText`.
+ */
+const GLUED_OPENING_PLACEHOLDER = /^([([{‘“])(?=(?:vvv|-)(?:\s|$))/;
+
+/**
+ * Strip alignment-placeholder tokens (see `isPlaceholderSurface`) out of a
+ * gloss string for display, keeping any real words the same span carries —
+ * "vvv him" -> "him", ". . . 40,500" -> "40,500". Used by the interlinear
+ * build, which (unlike `extractVerseTokens`) keeps one gloss per tagged span
+ * rather than splitting it into per-word rows first.
+ */
+export function cleanGlossText(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(GLUED_OPENING_PLACEHOLDER, '$1 ')
+    .split(/\s+/)
+    .filter((tok) => !isPlaceholderSurface(tok))
+    .join(' ');
+}
+
+/**
  * Split one tagged span into per-word rows, all carrying the same number.
  *
  * Half of BSB's tagged spans cover more than one English word (217,239 of
@@ -123,8 +147,13 @@ export function stripSupplied(surface) {
 export function expandSpan(surface, strongsNumber) {
   if (isPlaceholderSurface(surface)) return [];
   return stripSupplied(surface)
+    .replace(GLUED_OPENING_PLACEHOLDER, '$1 ')
     .split(/\s+/)
     .filter(Boolean)
+    // The whole-surface check above only catches a span that is *nothing but*
+    // a placeholder. One alignment artifact stuck to a real word in the same
+    // span — "vvv him", ". . . 40,500" — needs the same check per word too.
+    .filter((word) => !isPlaceholderSurface(word))
     .map((word) => ({ word, strongs_number: strongsNumber || null }));
 }
 
@@ -140,6 +169,18 @@ const CLOSING = /^[,.;:!?)\]}'"’”]/;
 const OPENING = /[([{‘“]$/;
 /** Real words carry at least one letter or digit; the rest is punctuation. */
 const HAS_ALNUM = /[A-Za-z0-9]/;
+
+/**
+ * The same alignment artifacts `isPlaceholderSurface` filters out of tagged
+ * `w` spans also turn up as free-standing plain text *between* spans — the
+ * USJ walks straight past those runs since they carry no `w` tag to check.
+ * Matched only as a whole token bounded by whitespace/string edges, or by
+ * punctuation that would otherwise glue straight onto it (`. . ..”` is the
+ * marker immediately followed by a real sentence-ending `.”`, `. . .— ` by a
+ * real dash), so a real sentence-final "." on its own is never caught by this.
+ */
+const PLAIN_PLACEHOLDER_ADJOINING = /^[,.;:!?)\]}'"’”—–]/;
+const PLAIN_PLACEHOLDER = /(^|\s)(?:vvv|-|\.\s\.\s\.)(?=\s|$|[,.;:!?)\]}'"’”—–])/g;
 
 /**
  * Walk a USJ book document into `{ text, words }` per verse, where every word
@@ -174,6 +215,14 @@ export function extractVerseTokens(doc) {
     const v = current();
     if (!v || raw == null) return;
     let s = String(raw).replace(/\s+/g, ' ');
+    s = s
+      .replace(PLAIN_PLACEHOLDER, (match, lead, offset) =>
+        // Dropping "vvv"/"-"/". . ." leaves its boundary space behind unless
+        // what follows is closing punctuation that needs to sit flush against
+        // the word before the marker (". . ..”" -> ".”", not " .”").
+        PLAIN_PLACEHOLDER_ADJOINING.test(s.slice(offset + match.length)) ? '' : lead
+      )
+      .replace(/ {2,}/g, ' ');
     if (!v.text || /\s$/.test(v.text)) s = s.replace(/^ +/, '');
     if (!s) return;
     v.text += s;

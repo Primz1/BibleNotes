@@ -60,13 +60,13 @@ maybeDescribe('migrateAppDb', () => {
     backfillNoteReferences.mockClear();
   });
 
-  it('migrates v2 -> v4 preserving existing data and backfilling references', async () => {
+  it('migrates v2 -> v5 preserving existing data and backfilling references', async () => {
     const db = createTestAppDb();
     await seedAtVersion2(db);
 
     await migrateAppDb(db);
 
-    expect(await schemaVersion(db)).toBe('4');
+    expect(await schemaVersion(db)).toBe('5');
 
     const folder = await db.getFirstAsync(`SELECT id FROM folders WHERE id = 'f1'`);
     expect(folder).not.toBeNull();
@@ -96,16 +96,37 @@ maybeDescribe('migrateAppDb', () => {
     );
   });
 
+  it('adds the curated-topic tables on the way to v5', async () => {
+    const db = createTestAppDb();
+    await seedAtVersion2(db);
+
+    await migrateAppDb(db);
+
+    const tables = await db.getAllAsync<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user_topics','user_topic_refs')`
+    );
+    expect(tables.map((t) => t.name).sort()).toEqual(['user_topic_refs', 'user_topics']);
+
+    // The dedup index has to survive the migration too, or a topic can collect
+    // the same passage twice.
+    const indexes = await db.getAllAsync<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'user_topic_refs'`
+    );
+    expect(indexes.map((i) => i.name)).toEqual(
+      expect.arrayContaining(['idx_user_topic_refs_passage'])
+    );
+  });
+
   it('is a no-op on a database already at the current version', async () => {
     const db = createTestAppDb();
     await seedAtVersion2(db);
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('4');
+    expect(await schemaVersion(db)).toBe('5');
 
     // Second open should skip every step (nothing to backfill, no re-run).
     backfillNoteReferences.mockClear();
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('4');
+    expect(await schemaVersion(db)).toBe('5');
     expect(backfillNoteReferences).not.toHaveBeenCalled();
   });
 
@@ -130,9 +151,9 @@ maybeDescribe('migrateAppDb', () => {
     );
     expect(refsAfterFailure).toHaveLength(0);
 
-    // Retry with the fault removed — should now succeed cleanly through v4.
+    // Retry with the fault removed — should now succeed cleanly through v5.
     await migrateAppDb(db);
-    expect(await schemaVersion(db)).toBe('4');
+    expect(await schemaVersion(db)).toBe('5');
     const indexNamesAfterRetry = await notesIndexNames(db);
     expect(indexNamesAfterRetry).toEqual(
       expect.arrayContaining(['idx_notes_folder', 'idx_notes_updated', 'idx_notes_favorite'])

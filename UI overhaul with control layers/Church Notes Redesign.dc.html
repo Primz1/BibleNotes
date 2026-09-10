@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  body { margin:0; background:#E7E1D7; -webkit-font-smoothing:antialiased; }
+  a { color:#9E2B2B; text-decoration:none; }
+  a:hover { color:#7A1F1F; }
+  @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:.25 } }
+</style>
+</helmet>
+
+<section id="2a" style="padding:56px 56px 96px; font-family:Helvetica, Arial, sans-serif; color:#23201C;">
+  <div style="display:flex; align-items:baseline; gap:14px; margin-bottom:8px;">
+    <span style="font-family:'IBM Plex Mono',monospace; font-size:12px; letter-spacing:.12em; background:#23201C; color:#F7F3EC; padding:4px 8px; border-radius:4px;">2A</span>
+    <h1 style="margin:0; font-family:'Source Serif 4',Georgia,serif; font-size:32px; font-weight:600; letter-spacing:-.01em;">Audio recorder — component only</h1>
+  </div>
+  <p style="margin:0 0 40px; max-width:680px; font-size:15px; line-height:1.6; color:#6E655A; text-wrap:pretty;">Docked strip, 393px wide. Fixed 190px height across every state so it never grows into the keyboard or clips its own buttons — the waveform row absorbs the difference.</p>
+
+  <div style="display:flex; gap:36px; flex-wrap:wrap; align-items:flex-start;">
+
+    <sc-for list="{{ states }}" as="s" hint-placeholder-count="4">
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div style="font-family:'IBM Plex Mono',monospace; font-size:11px; letter-spacing:.1em; color:#8A8074;">{{ s.label }}</div>
+        <div style="width:393px; padding:12px; background:#F1ECE3; border-radius:26px;">
+          <div style="box-sizing:border-box; height:190px; background:#FFFFFF; border-radius:20px; padding:16px; box-shadow:0 -2px 24px -10px rgba(35,32,28,.22), 0 0 0 1px rgba(35,32,28,.07); display:flex; flex-direction:column;">
+
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="width:8px; height:8px; border-radius:5px; background:{{ s.dot }}; animation:{{ s.anim }};"></span>
+                <span style="font-size:13px; font-weight:600; letter-spacing:.02em; color:{{ s.titleColor }};">{{ s.title }}</span>
+              </div>
+              <span style="font-family:'IBM Plex Mono',monospace; font-size:14px; color:#3A352E;">{{ s.time }}</span>
+            </div>
+
+            <div style="flex:1; display:flex; align-items:center; justify-content:space-between; min-height:0; padding:0 1px;">
+              <sc-for list="{{ s.bars }}" as="bar" hint-placeholder-count="88">
+                <span style="width:1.5px; border-radius:1px; background:{{ bar.c }}; height:{{ bar.h }};"></span>
+              </sc-for>
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+              <span style="font-family:'IBM Plex Mono',monospace; font-size:10px; letter-spacing:.08em; color:{{ s.hintColor }};">{{ s.hint }}</span>
+              <span style="font-family:'IBM Plex Mono',monospace; font-size:10px; letter-spacing:.08em; color:#B0A697;">{{ s.right }}</span>
+            </div>
+
+            <div style="display:flex; gap:10px;">
+              <div style="flex:1; height:48px; border-radius:14px; border:1.5px solid {{ s.leftBorder }}; background:{{ s.leftBg }}; display:flex; align-items:center; justify-content:center; gap:8px; color:{{ s.leftFg }}; font-size:15px; font-weight:600;">
+                {{ s.leftIcon }}
+                <span>{{ s.leftLabel }}</span>
+              </div>
+              <div style="flex:1; height:48px; border-radius:14px; background:{{ s.rightBg }}; display:flex; align-items:center; justify-content:center; gap:8px; color:#FBF8F3; font-size:15px; font-weight:600;">
+                {{ s.rightIcon }}
+                <span>{{ s.rightLabel }}</span>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </sc-for>
+
+  </div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;accent&quot;:{&quot;editor&quot;:&quot;color&quot;,&quot;default&quot;:&quot;#9E2B2B&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;options&quot;:[&quot;#9E2B2B&quot;,&quot;#2F5D50&quot;,&quot;#3B4A6B&quot;,&quot;#8A5A2B&quot;]}}">
+class Component extends DCLogic {
+  bars(accent, playhead, muted) {
+    const N = 88, out = [];
+    for (let i = 0; i < N; i++) {
+      const t = i / N;
+      const env = Math.sin(Math.PI * Math.min(1, t * 1.06)) ** 0.6;
+      const a = (Math.sin(i * 0.42) * 0.55 + Math.sin(i * 0.17 + 1.3) * 0.3 + Math.sin(i * 1.1) * 0.15);
+      out.push({
+        h: Math.max(2, Math.round((2 + Math.abs(a) * 26) * env)) + 'px',
+        c: muted ? 'rgba(35,32,28,.16)'
+          : i <= playhead ? accent : 'rgba(35,32,28,.16)'
+      });
+    }
+    return out;
+  }
+  icon(kind, color) {
+    const E = React.createElement;
+    if (kind === 'pause') return E('span', { style: { display: 'flex', gap: 3 } },
+      E('span', { style: { width: 3, height: 13, background: color } }),
+      E('span', { style: { width: 3, height: 13, background: color } }));
+    if (kind === 'stop') return E('span', { style: { width: 11, height: 11, borderRadius: 2, background: color } });
+    if (kind === 'record') return E('span', { style: { width: 11, height: 11, borderRadius: 6, background: color } });
+    if (kind === 'play') return E('span', { style: { width: 0, height: 0, borderTop: '6px solid transparent', borderBottom: '6px solid transparent', borderLeft: '10px solid ' + color } });
+    return null;
+  }
+  renderVals() {
+    const accent = this.props.accent ?? '#9E2B2B';
+    const base = {
+      leftBorder: '#DDD5C8', leftBg: 'transparent', leftFg: '#3A352E',
+      rightBg: accent, hintColor: '#8A8074', anim: 'none'
+    };
+    const states = [
+      { ...base, label: '01 · RECORDING', title: 'Recording', titleColor: accent, dot: accent,
+        anim: 'pulse 1.4s infinite', time: '0:32', bars: this.bars(accent, 58),
+        hint: 'TRANSCRIBING LIVE', right: '18.4 MB FREE',
+        leftIcon: this.icon('pause', '#3A352E'), leftLabel: 'Pause',
+        rightIcon: this.icon('stop', '#FBF8F3'), rightLabel: 'Stop & save' },
+      { ...base, label: '02 · PAUSED', title: 'Paused', titleColor: '#6E655A', dot: '#B0A697',
+        time: '0:32', bars: this.bars(accent, 58, true),
+        hint: 'TAP RESUME TO CONTINUE', right: 'SEGMENT 2',
+        leftIcon: this.icon('record', accent), leftLabel: 'Resume',
+        rightIcon: this.icon('stop', '#FBF8F3'), rightLabel: 'Stop & save' },
+      { ...base, label: '03 · SAVED — PLAYBACK', title: 'Sermon audio', titleColor: '#23201C', dot: '#3A352E',
+        time: '1:12 / 4:08', bars: this.bars('#3A352E', 26),
+        hint: 'TRANSCRIPT READY', right: '30 AUG · 11:12',
+        leftIcon: this.icon('play', '#3A352E'), leftLabel: 'Play',
+        rightBg: '#23201C', rightIcon: null, rightLabel: 'Insert transcript' },
+      { ...base, label: '04 · IDLE — READY', title: 'Ready to record', titleColor: '#6E655A', dot: '#B0A697',
+        time: '0:00', bars: this.bars(accent, -1, true),
+        hint: 'MIC · PHONE', right: 'UP TO 90 MIN',
+        leftIcon: null, leftLabel: 'Import file',
+        rightIcon: this.icon('record', '#FBF8F3'), rightLabel: 'Start recording' }
+    ];
+    return { states };
+  }
+}
+</script>
+</body>
+</html>

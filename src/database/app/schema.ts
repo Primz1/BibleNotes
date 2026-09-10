@@ -73,6 +73,26 @@ CREATE TABLE IF NOT EXISTS attachments (
   transcribed_at INTEGER,
   created_at     INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_topics (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  slug        TEXT NOT NULL UNIQUE,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_topic_refs (
+  id          TEXT PRIMARY KEY,
+  topic_id    TEXT NOT NULL REFERENCES user_topics(id) ON DELETE CASCADE,
+  book_id     INTEGER NOT NULL,
+  chapter     INTEGER NOT NULL,
+  verse_start INTEGER NOT NULL,
+  verse_end   INTEGER,
+  note        TEXT NOT NULL DEFAULT '',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
 `;
 
 export const FTS_SQL = `
@@ -113,6 +133,48 @@ CREATE TABLE IF NOT EXISTS attachments (
   transcribed_at INTEGER,
   created_at     INTEGER NOT NULL
 );
+`;
+
+/**
+ * Topics the user curates themselves.
+ *
+ * Nave's ships in `study.db`, which is a bundled read-only asset — so anything
+ * the user builds has to live here instead, and is merged into the topic list
+ * at read time. `slug` mirrors `study_topics.slug` (lowercase, hyphenated) so
+ * the same normalized prefix search works across both sources, and is UNIQUE
+ * so a topic can't be created twice under different capitalisation.
+ *
+ * A ref is a passage, not verse text: same rule as `note_references`, so a
+ * translation switch re-renders a curated topic without touching its rows.
+ */
+const USER_TOPICS_SQL = `
+CREATE TABLE IF NOT EXISTS user_topics (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  slug        TEXT NOT NULL UNIQUE,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_topic_refs (
+  id          TEXT PRIMARY KEY,
+  topic_id    TEXT NOT NULL REFERENCES user_topics(id) ON DELETE CASCADE,
+  book_id     INTEGER NOT NULL,
+  chapter     INTEGER NOT NULL,
+  verse_start INTEGER NOT NULL,
+  verse_end   INTEGER,
+  note        TEXT NOT NULL DEFAULT '',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_topic_refs_topic
+  ON user_topic_refs(topic_id, sort_order);
+-- One passage per topic; adding it twice is a no-op rather than a duplicate row.
+-- COALESCE because SQLite treats NULLs as distinct: without it, two single-verse
+-- rows (verse_end IS NULL) for the same passage would both be permitted.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_topic_refs_passage
+  ON user_topic_refs(topic_id, book_id, chapter, verse_start, COALESCE(verse_end, verse_start));
 `;
 
 const INDEXES_SQL = `
@@ -166,6 +228,12 @@ const STEPS: MigrationStep[] = [
           `ALTER TABLE notes ADD COLUMN speaker TEXT NOT NULL DEFAULT ''`
         );
       }
+    },
+  },
+  {
+    version: 5,
+    run: async (txn) => {
+      await txn.execAsync(USER_TOPICS_SQL);
     },
   },
 ];

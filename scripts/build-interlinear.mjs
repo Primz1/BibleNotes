@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { extractBookVerses, textOf } from './lib/usj-words.mjs';
+import { extractBookVerses, textOf, cleanGlossText } from './lib/usj-words.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
@@ -294,7 +294,11 @@ function main() {
           const position = i + 1;
           const id = `${meta.osis}.${chapter}.${verse}#${position}`;
           const strongs = fw.strong || null;
-          const gloss = iw.gloss || fw.gloss || '';
+          // "vvv" and ". . ." are undocumented/discontinuous alignment
+          // markers, not English words — see isPlaceholderSurface. Strip them
+          // here rather than filtering only the exact "-" placeholder, or
+          // they render literally in the interlinear view and word study.
+          const gloss = cleanGlossText(iw.gloss || fw.gloss || '') || '-';
           const surface = iw.surface || gloss || '·';
           const lex = strongs ? lexMap.get(strongs) : null;
           if (strongs && !lex) orphanStrongs.add(strongs);

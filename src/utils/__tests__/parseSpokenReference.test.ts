@@ -118,3 +118,75 @@ describe('extractSpokenReferences', () => {
     expect(extractSpokenReferences('')).toEqual([]);
   });
 });
+
+describe('verse separator repaired from ASR slips', () => {
+  // Verbatim from a tiny.en capture: the speaker said "Romans 2 verse 19".
+  const REAL_SLIP =
+    "So we'll see in Romans 2 this 19 we learn about the triumphed God the one who is and is to come";
+
+  it('recovers the verse when "verse" came back as "this"', () => {
+    const hit = parseSpokenReference(REAL_SLIP);
+    expect(hit).not.toBeNull();
+    expect(hit?.bookId).toBe(45);
+    expect(hit?.chapter).toBe(2);
+    expect(hit?.verseStart).toBe(19);
+    expect(hit?.label).toBe('Romans 2:19');
+  });
+
+  it('offers a repaired citation rather than asserting it', () => {
+    // Medium is the whole point: high is written into the note unasked, and a
+    // reading of what was probably said has not earned that.
+    expect(parseSpokenReference(REAL_SLIP)?.confidence).toBe('medium');
+    expect(parseSpokenReference('Romans 2 verse 19')?.confidence).toBe('high');
+  });
+
+  it('repairs the other slips whisper produces in that slot', () => {
+    for (const slip of ['these', 'thus', 'vs', 'v']) {
+      const hit = parseSpokenReference(`turn to Romans 2 ${slip} 19`);
+      expect(hit?.label).toBe('Romans 2:19');
+    }
+  });
+
+  it('repairs number words once they have been digitized', () => {
+    expect(parseSpokenReference('Romans two this nineteen')?.label).toBe('Romans 2:19');
+  });
+
+  it('still rejects a repair that lands outside the book', () => {
+    // Romans has 16 chapters, so 19:4 is not a place even after repair.
+    expect(parseSpokenReference('romans 19 this 4')).toBeNull();
+  });
+
+  it('leaves prose alone when the slip is not between two numbers', () => {
+    expect(parseSpokenReference('this is Romans and this matters')).toBeNull();
+  });
+});
+
+describe('spoken forms found by the Phase 0 device run', () => {
+  it('keeps the verse when a comma falls between chapter and verse', () => {
+    // Device log: "We have to go to Revelation 7, verse 3 to 4" detected only
+    // "Revelation 7" — the comma is a pause, not a list.
+    const hit = parseSpokenReference('We have to go to Revelation 7, verse 3 to 4');
+    expect(hit?.label).toBe('Revelation 7:3-4');
+    expect(hit?.confidence).toBe('high');
+  });
+
+  it('still reads a comma-separated verse list', () => {
+    const hit = parseSpokenReference('Revelation 7, verses 1, 3, and 5');
+    expect(hit?.verses).toEqual([1, 3, 5]);
+  });
+
+  it('reads a spoken leading zero as a verse', () => {
+    // "four oh seven" digitizes to "4 0 7"; verse 0 exists nowhere, so this
+    // used to collapse to a bare "John 4".
+    for (const said of ['John four oh seven', 'turn to John four zero seven']) {
+      expect(parseSpokenReference(said)?.label).toBe('John 4:7');
+    }
+  });
+
+  it('prefers the joined chapter when the book is long enough', () => {
+    // "Psalm one oh one" is chapter 101, not 1:01.
+    expect(parseSpokenReference('Psalm one oh one')?.label).toBe('Psalms 101');
+    // Genesis has 50 chapters, so 105 is impossible and 1:5 is meant.
+    expect(parseSpokenReference('Genesis one oh five')?.label).toBe('Genesis 1:5');
+  });
+});

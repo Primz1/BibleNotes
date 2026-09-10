@@ -103,3 +103,6 @@ __pycache__/
 data/bad-json-*.txt
 data/study-summary-run-log.txt
 data/study-summary-last-run.json
+
+# Local device-preview harness (dev only — never part of a build)
+/dev/

@@ -25,26 +25,12 @@ export function registerManagedCache(cache: ManagedCache): void {
   managed.add(cache);
 }
 
-export function unregisterManagedCache(cache: ManagedCache): void {
-  managed.delete(cache);
-}
-
 export function trimManagedCaches(keepFraction: number): void {
   for (const cache of managed) {
     try {
       cache.trimByFactor(keepFraction);
     } catch {
       // one bad cache must not stop the rest from trimming
-    }
-  }
-}
-
-export function clearManagedCaches(): void {
-  for (const cache of managed) {
-    try {
-      cache.clear();
-    } catch {
-      /* ignore */
     }
   }
 }

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
-import { Check, ChevronLeft } from 'lucide-react-native';
+import { Check, ChevronLeft, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import * as Sentry from '@sentry/react-native';
 
 import { EmptyState } from '@/src/components/EmptyState';
 import { VerseListSkeleton } from '@/src/components/Skeleton';
 import { getStudyDb } from '@/src/database/study/schema';
+import { getBibleDb } from '@/src/database/bible';
+import { searchVersesDetailed } from '@/src/database/bible/queries';
 import {
   getPassageWindow,
   getTopicsByName,
@@ -18,6 +20,21 @@ import {
   type TopicRoot,
   type TopicSummary,
 } from '@/src/database/study/queries';
+import { getAppDb } from '@/src/database';
+import {
+  addUserTopicRefs,
+  createUserTopic,
+  deleteUserTopic,
+  listUserTopics,
+  removeUserTopicRef,
+  searchUserTopics,
+  topicSlug,
+  type UserTopic,
+} from '@/src/database/app/userTopics';
+import {
+  loadUserTopic,
+  userTopicToSummary,
+} from '@/src/features/study/userTopicAdapter';
 import { AlphabetRail } from '@/src/features/study/AlphabetRail';
 import { useBibleStore } from '@/src/features/bible/store';
 import { useReaderJumpStore } from '@/src/features/bible/readerJumpStore';
@@ -33,10 +50,20 @@ import {
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space } from '@/src/theme/tokens';
 import { formatReference } from '@/src/utils/bookNames';
+import { titleCaseName } from '@/src/utils/displayCase';
 import { userFacingError } from '@/src/utils/userFacingError';
 
 /** Rows count as visible once half of them are on screen. */
 const VIEWABILITY = { itemVisiblePercentThreshold: 50 };
+
+/**
+ * How many verses a newly created topic is seeded with.
+ *
+ * A common word like "sit" appears in hundreds of verses; pulling every one in
+ * would make the topic unreadable and slow to open. This is a starting point
+ * to trim, not a concordance.
+ */
+const TOPIC_SEED_LIMIT = 60;
 
 type Props = {
   /** Shared with the word-study box above, so one query drives both. */
@@ -45,7 +72,10 @@ type Props = {
 
 type Row =
   | { kind: 'letter'; id: string; letter: string }
-  | { kind: 'topic'; id: string; topic: TopicSummary }
+  | { kind: 'topic'; id: string; topic: TopicSummary; userTopic?: UserTopic }
+  | { kind: 'createTopic'; id: string; name: string }
+  | { kind: 'hint'; id: string; text: string }
+  | { kind: 'topicAction'; id: string; label: string; action: 'addBasket' | 'refill' | 'delete' }
   | { kind: 'note'; id: string; summary: string }
   | { kind: 'roots'; id: string; roots: TopicRoot[] }
   | { kind: 'entryLabel'; id: string; label: string }
@@ -58,6 +88,8 @@ type Row =
       isWholeChapter: boolean;
       inherited: boolean;
       text: string | null;
+      /** `user_topic_refs.id` when this row belongs to a curated topic. */
+      refId?: string;
     };
 
 /**
@@ -82,6 +114,15 @@ export function TopicBrowser({ query }: Props) {
   const [topics, setTopics] = useState<TopicSummary[]>([]);
   const [featured, setFeatured] = useState<TopicSummary[]>([]);
   const [openTopic, setOpenTopic] = useState<TopicResult | null>(null);
+  /** Curated topics, merged into the same list as Nave's. */
+  const [userTopics, setUserTopics] = useState<UserTopic[]>([]);
+  /**
+   * Set while a curated topic is open. `openTopic.id` is a sentinel for these,
+   * so the real `app.db` id has to be tracked next to it.
+   */
+  const [openUserTopic, setOpenUserTopic] = useState<UserTopic | null>(null);
+  /** Bumped to force a reload after a topic or ref changes. */
+  const [topicsTick, setTopicsTick] = useState(0);
   const [rootsOpen, setRootsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,9 +133,12 @@ export function TopicBrowser({ query }: Props) {
     verse: number;
   } | null>(null);
   const [peek, setPeek] = useState<PassageWindow | null>(null);
+  /** Transient message for a curated topic action (e.g. refill found nothing). */
+  const [notice, setNotice] = useState<string | null>(null);
 
   const toggleRef = useBasketStore((s) => s.toggleRef);
   const basketHas = useBasketStore((s) => s.hasRef);
+  const basketCount = useBasketStore((s) => s.items.length);
 
   // Shortcuts and their reference data are loaded once, up front. The warm
   // runs after the list is on screen so it competes with nothing the user is
@@ -122,23 +166,50 @@ export function TopicBrowser({ query }: Props) {
     const handle = setTimeout(async () => {
       setLoading(true);
       setError(null);
-      try {
-        const db = await getStudyDb();
-        const rows = query.trim() ? await searchTopics(db, query) : await listTopics(db);
-        if (!cancelled) setTopics(rows);
-      } catch (e) {
-        if (__DEV__) console.error('[topics]', e);
-        Sentry.captureException(e);
-        if (!cancelled) setError(userFacingError(e, 'Couldn’t load topics.'));
-      } finally {
-        if (!cancelled) setLoading(false);
+      const trimmed = query.trim();
+
+      // The two sources live in different databases and fail independently.
+      // Sharing one try/catch meant a hiccup opening `app.db` blanked Nave's
+      // 5,319 topics as well — and vice versa. Only report an error when the
+      // index itself is unavailable; curated topics failing is not worth
+      // taking the whole browser down for.
+      const [naveResult, mineResult] = await Promise.allSettled([
+        (async () => {
+          const db = await getStudyDb();
+          return trimmed ? searchTopics(db, query) : listTopics(db);
+        })(),
+        (async () => {
+          const appDb = await getAppDb();
+          return trimmed ? searchUserTopics(appDb, query) : listUserTopics(appDb);
+        })(),
+      ]);
+
+      if (cancelled) return;
+
+      if (naveResult.status === 'fulfilled') {
+        setTopics(naveResult.value);
+        setError(null);
+      } else {
+        if (__DEV__) console.error('[topics]', naveResult.reason);
+        Sentry.captureException(naveResult.reason);
+        setError(userFacingError(naveResult.reason, 'Couldn’t load topics.'));
       }
+
+      if (mineResult.status === 'fulfilled') {
+        setUserTopics(mineResult.value);
+      } else {
+        if (__DEV__) console.error('[user topics]', mineResult.reason);
+        Sentry.captureException(mineResult.reason);
+        setUserTopics([]);
+      }
+
+      setLoading(false);
     }, 120);
     return () => {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query]);
+  }, [query, topicsTick]);
 
   // Speculatively load what the current results are pointing at. Typing "jo"
   // narrows to JOY / JOSEPH long before the user commits, so by the time they
@@ -197,6 +268,7 @@ export function TopicBrowser({ query }: Props) {
         return true;
       }
       setOpenTopic(null);
+      setOpenUserTopic(null);
       return true;
     });
     return () => sub.remove();
@@ -238,6 +310,7 @@ export function TopicBrowser({ query }: Props) {
   const open = useCallback(async (name: string) => {
     setPeekTarget(null);
     setPeek(null);
+    setOpenUserTopic(null);
     const cached = peekTopic(name);
     if (cached !== undefined) {
       setError(null);
@@ -258,6 +331,195 @@ export function TopicBrowser({ query }: Props) {
     }
   }, []);
 
+  const translation = useBibleStore((s) => s.translation);
+
+  /**
+   * Fill a topic with every verse matching its name.
+   *
+   * Precise search only — an any-word broadening would seed the topic with
+   * verses that merely share a word, the noise the search fix removed.
+   *
+   * @returns how many references the topic holds afterwards.
+   */
+  const seedFromScripture = useCallback(
+    async (topic: UserTopic): Promise<number> => {
+      const appDb = await getAppDb();
+      const bible = await getBibleDb();
+      const found = await searchVersesDetailed(
+        bible,
+        topic.name,
+        translation,
+        TOPIC_SEED_LIMIT
+      );
+      if (!found.rows.length) return 0;
+      await addUserTopicRefs(
+        appDb,
+        topic.id,
+        found.rows.map((v) => ({
+          bookId: v.book_id,
+          chapter: v.chapter,
+          verseStart: v.verse,
+        }))
+      );
+      return found.rows.length;
+    },
+    [translation]
+  );
+
+  /**
+   * Open a curated topic through the same view Nave's topics use.
+   *
+   * An empty topic fills itself on the way in. Seeding used to happen only at
+   * creation, so any topic made before that — or one whose search came back
+   * empty at the time — stayed permanently blank with no way to populate it.
+   */
+  const openUser = useCallback(
+    async (topic: UserTopic) => {
+      setPeekTarget(null);
+      setPeek(null);
+      setLoading(true);
+      setError(null);
+      try {
+        let loaded = await loadUserTopic(topic, translation);
+        if (!loaded.refs.length) {
+          try {
+            if (await seedFromScripture(topic)) {
+              loaded = await loadUserTopic(topic, translation);
+              setTopicsTick((t) => t + 1);
+            }
+          } catch (e) {
+            // An unfilled topic is still openable; don't lose it over this.
+            if (__DEV__) console.warn('[topic seed]', e);
+            Sentry.captureException(e);
+          }
+        }
+        setOpenUserTopic(topic);
+        setOpenTopic(loaded.result);
+      } catch (e) {
+        if (__DEV__) console.error('[user topic]', e);
+        Sentry.captureException(e);
+        setError(userFacingError(e, 'Couldn’t open that topic.'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [seedFromScripture, translation]
+  );
+
+  const refreshOpenUserTopic = useCallback(async () => {
+    if (!openUserTopic) return;
+    const { result } = await loadUserTopic(openUserTopic, translation);
+    setOpenTopic(result);
+    setTopicsTick((t) => t + 1);
+  }, [openUserTopic, translation]);
+
+  /**
+   * Create the topic the user searched for, filled in from Scripture.
+   *
+   * The point of adding "Sit" is that Nave's has no entry for it — so the
+   * topic arrives already carrying every verse containing the word, rather
+   * than empty and waiting to be assembled a basket at a time. Trim what you
+   * don't want; that's far less work than gathering it.
+   */
+  const createAndOpen = useCallback(
+    async (name: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const appDb = await getAppDb();
+        const topic = await createUserTopic(appDb, name);
+        setTopicsTick((t) => t + 1);
+        // `openUser` seeds an empty topic on the way in, so creation needs no
+        // seeding path of its own.
+        await openUser(topic);
+      } catch (e) {
+        Sentry.captureException(e);
+        setError(userFacingError(e, 'Couldn’t create that topic.'));
+        setLoading(false);
+      }
+    },
+    [openUser, translation]
+  );
+
+  /**
+   * Move whatever is in the study basket into this topic.
+   *
+   * The basket is already how selected verses travel to a note, so it is also
+   * the way they reach a topic — no second collection mechanism.
+   */
+  const addBasketToTopic = useCallback(async () => {
+    if (!openUserTopic) return;
+    const items = useBasketStore.getState().items;
+    if (!items.length) return;
+    try {
+      const appDb = await getAppDb();
+      await addUserTopicRefs(
+        appDb,
+        openUserTopic.id,
+        items.map((i) => ({
+          bookId: i.ref.bookId,
+          chapter: i.ref.chapter,
+          verseStart: i.ref.verse,
+        }))
+      );
+      useBasketStore.getState().clear();
+      await refreshOpenUserTopic();
+    } catch (e) {
+      Sentry.captureException(e);
+      setError(userFacingError(e, 'Couldn’t add those verses.'));
+    }
+  }, [openUserTopic, refreshOpenUserTopic]);
+
+  /** Re-run the Scripture search for this topic and add anything new. */
+  const refillOpenTopic = useCallback(async () => {
+    if (!openUserTopic) return;
+    setLoading(true);
+    try {
+      const added = await seedFromScripture(openUserTopic);
+      await refreshOpenUserTopic();
+      if (!added) {
+        setError(null);
+        setNotice(`Scripture search found nothing for “${titleCaseName(openUserTopic.name)}”.`);
+      } else {
+        setNotice(null);
+      }
+    } catch (e) {
+      Sentry.captureException(e);
+      setError(userFacingError(e, 'Couldn’t fill that topic.'));
+    } finally {
+      setLoading(false);
+    }
+  }, [openUserTopic, refreshOpenUserTopic, seedFromScripture]);
+
+  const removeRefFromTopic = useCallback(
+    async (refId: string) => {
+      if (!openUserTopic) return;
+      try {
+        const appDb = await getAppDb();
+        await removeUserTopicRef(appDb, refId);
+        await refreshOpenUserTopic();
+      } catch (e) {
+        Sentry.captureException(e);
+        setError(userFacingError(e, 'Couldn’t remove that verse.'));
+      }
+    },
+    [openUserTopic, refreshOpenUserTopic]
+  );
+
+  const deleteOpenUserTopic = useCallback(async () => {
+    if (!openUserTopic) return;
+    try {
+      const appDb = await getAppDb();
+      await deleteUserTopic(appDb, openUserTopic.id);
+      setOpenTopic(null);
+      setOpenUserTopic(null);
+      setTopicsTick((t) => t + 1);
+    } catch (e) {
+      Sentry.captureException(e);
+      setError(userFacingError(e, 'Couldn’t delete that topic.'));
+    }
+  }, [openUserTopic]);
+
   // Once per topic: a topic like GOD renders thousands of verse rows, and
   // rebuilding this set for each of them would be pure waste.
   const emphasis = useMemo(
@@ -274,6 +536,46 @@ export function TopicBrowser({ query }: Props) {
       if (openTopic.roots.length) {
         out.push({ kind: 'roots', id: 'roots', roots: openTopic.roots });
       }
+      // A curated topic owns its contents, so the actions that change them sit
+      // at the top of it rather than hiding behind a long scroll.
+      if (openUserTopic) {
+        if (notice) {
+          out.push({ kind: 'hint', id: 'topic-notice', text: notice });
+        }
+        if (!openTopic.entries.some((e) => e.refs.length)) {
+          out.push({
+            kind: 'hint',
+            id: 'empty-hint',
+            text: 'No verses in this topic. Scripture search found nothing for this name — add verses by selecting them anywhere in the app, then returning here.',
+          });
+        } else {
+          out.push({
+            kind: 'hint',
+            id: 'seeded-hint',
+            text: 'Gathered from Scripture search. Long-press any verse to drop it from this topic.',
+          });
+        }
+        if (basketCount > 0) {
+          out.push({
+            kind: 'topicAction',
+            id: 'act-add',
+            action: 'addBasket',
+            label: `Add ${basketCount} verse${basketCount === 1 ? '' : 's'} from your basket`,
+          });
+        }
+        out.push({
+          kind: 'topicAction',
+          id: 'act-refill',
+          action: 'refill',
+          label: 'Fill from Scripture search',
+        });
+        out.push({
+          kind: 'topicAction',
+          id: 'act-del',
+          action: 'delete',
+          label: 'Delete this topic',
+        });
+      }
       for (const entry of openTopic.entries) {
         if (entry.refs.length === 0) continue;
         if (entry.label) {
@@ -289,17 +591,35 @@ export function TopicBrowser({ query }: Props) {
             isWholeChapter: r.isWholeChapter,
             inherited: r.inheritedBook,
             text: r.text,
+            refId: openUserTopic ? r.sourceRef : undefined,
           });
         }
       }
       return out;
     }
     const out: Row[] = [];
+    const trimmed = query.trim();
 
     // Searching is already a filter — imposing a second structure on a short
     // result list would only get in the way.
-    if (query.trim()) {
+    if (trimmed) {
+      // Yours first: a topic you built is a stronger answer to what you typed
+      // than an 1897 editorial heading that merely shares a prefix.
+      for (const t of userTopics) {
+        out.push({
+          kind: 'topic',
+          id: `u-${t.id}`,
+          topic: userTopicToSummary(t),
+          userTopic: t,
+        });
+      }
       for (const t of topics) out.push({ kind: 'topic', id: `t-${t.id}`, topic: t });
+
+      // The whole point of the feature: "sit" isn't in Nave's, so offer to make
+      // it rather than leaving a dead end.
+      if (topicSlug(trimmed) && !userTopics.some((t) => t.slug === topicSlug(trimmed))) {
+        out.push({ kind: 'createTopic', id: 'create', name: trimmed });
+      }
       return out;
     }
 
@@ -307,19 +627,41 @@ export function TopicBrowser({ query }: Props) {
     // heading would only explain what the reader can already see.
     for (const t of featured) out.push({ kind: 'topic', id: `f-${t.id}`, topic: t });
 
+
     // Then the whole index, A-Z. The gap between the two groups is the
     // separator — no rule, no card, no filled header.
+    //
+    // Curated topics are interleaved here rather than pushed into a section of
+    // their own: a topic you made is a topic, and finding it under S with the
+    // rest is the point. The "Yours" tag on the row carries the distinction.
+    const indexed: { summary: TopicSummary; mine?: UserTopic }[] = [
+      ...topics.map((t) => ({ summary: t })),
+      ...userTopics.map((t) => ({ summary: userTopicToSummary(t), mine: t })),
+    ].sort((a, b) =>
+      a.summary.name.localeCompare(b.summary.name, undefined, { sensitivity: 'base' })
+    );
+
     let letter = '';
-    for (const t of topics) {
-      const initial = /^[A-Z]/.test(t.name) ? t.name[0] : '#';
+    for (const entry of indexed) {
+      const name = entry.summary.name;
+      const initial = /^[A-Za-z]/.test(name) ? name[0].toUpperCase() : '#';
       if (initial !== letter) {
         out.push({ kind: 'letter', id: `L-${initial}`, letter: initial });
         letter = initial;
       }
-      out.push({ kind: 'topic', id: `t-${t.id}`, topic: t });
+      out.push(
+        entry.mine
+          ? {
+              kind: 'topic',
+              id: `u-${entry.mine.id}`,
+              topic: entry.summary,
+              userTopic: entry.mine,
+            }
+          : { kind: 'topic', id: `t-${entry.summary.id}`, topic: entry.summary }
+      );
     }
     return out;
-  }, [openTopic, topics, featured, query]);
+  }, [openTopic, openUserTopic, notice, basketCount, topics, userTopics, featured, query]);
 
   const letterIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -364,20 +706,99 @@ export function TopicBrowser({ query }: Props) {
 
     if (item.kind === 'topic') {
       const t = item.topic;
+      const mine = item.userTopic;
       return (
         <Pressable
-          onPress={() => void open(t.name)}
+          onPress={() => (mine ? void openUser(mine) : void open(t.name))}
           style={({ pressed }) => [
             styles.topicRow,
             { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
           ]}
           accessibilityRole="button"
-          accessibilityLabel={`${t.name}, ${t.refCount} references`}>
+          accessibilityLabel={`${t.name}, ${t.refCount} references${mine ? ', your topic' : ''}`}>
           <Text style={{ flex: 1, color: colors.ink, fontFamily: fonts.uiMedium, fontSize: 15 }}>
-            {t.name}
+            {mine ? titleCaseName(t.name) : t.name}
           </Text>
+          {mine ? (
+            // Curated topics sit in the same list as Nave's, so they need a mark
+            // that says which is which without shouting.
+            <Text
+              style={{
+                marginRight: 8,
+                color: colors.accent,
+                fontFamily: fonts.ui,
+                fontSize: 11,
+              }}>
+              Yours
+            </Text>
+          ) : null}
           <Text style={{ color: colors.inkFaint, fontFamily: fonts.mono, fontSize: 12 }}>
             {t.refCount}
+          </Text>
+        </Pressable>
+      );
+    }
+
+    if (item.kind === 'hint') {
+      return (
+        <Text
+          style={{
+            paddingVertical: space[3],
+            color: colors.inkMuted,
+            fontFamily: fonts.ui,
+            fontSize: 13,
+            lineHeight: 19,
+          }}>
+          {item.text}
+        </Text>
+      );
+    }
+
+    if (item.kind === 'createTopic') {
+      return (
+        <Pressable
+          onPress={() => void createAndOpen(item.name)}
+          style={({ pressed }) => [
+            styles.topicRow,
+            { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={`Create a topic called ${titleCaseName(item.name)}`}>
+          <Text style={{ flex: 1, color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 15 }}>
+            {/* Show the name that will actually be stored, so the button and
+                the resulting topic agree. */}
+            Create “{titleCaseName(item.name)}”
+          </Text>
+          <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 11 }}>
+            New topic
+          </Text>
+        </Pressable>
+      );
+    }
+
+    if (item.kind === 'topicAction') {
+      const destructive = item.action === 'delete';
+      return (
+        <Pressable
+          onPress={() => {
+            if (item.action === 'delete') void deleteOpenUserTopic();
+            else if (item.action === 'refill') void refillOpenTopic();
+            else void addBasketToTopic();
+          }}
+          style={({ pressed }) => [
+            styles.topicRow,
+            { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={item.label}>
+          <Text
+            style={{
+              flex: 1,
+              color: destructive ? colors.accent : colors.ink,
+              fontFamily: fonts.uiMedium,
+              fontSize: 14,
+            }}>
+            {item.label}
           </Text>
         </Pressable>
       );
@@ -537,9 +958,16 @@ export function TopicBrowser({ query }: Props) {
                 : { id: item.id, bookId: item.bookId, chapter: item.chapter, verse }
             );
           }}
+          onLongPress={() => {
+            // Only a curated topic's own rows can be removed — Nave's is a
+            // fixed 1897 index and editing it would be a lie about the source.
+            if (item.refId) void removeRefFromTopic(item.refId);
+          }}
+          delayLongPress={400}
           disabled={item.verse == null}
           accessibilityRole="button"
-          accessibilityLabel={expanded ? 'Hide passage context' : 'Show passage context'}>
+          accessibilityLabel={expanded ? 'Hide passage context' : 'Show passage context'}
+          accessibilityHint={item.refId ? 'Long-press to remove from this topic' : undefined}>
           <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{label}</Text>
           {window?.verses.length ? (
             <View style={{ marginTop: 8 }}>
@@ -607,6 +1035,18 @@ export function TopicBrowser({ query }: Props) {
             </Text>
           ) : null}
         </Pressable>
+        {/* Removal needs to be visible. Long-press alone is undiscoverable —
+            there is no way to tell a removable row from a fixed Nave's one. */}
+        {item.refId ? (
+          <Pressable
+            onPress={() => item.refId && void removeRefFromTopic(item.refId)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${label} from this topic`}
+            style={({ pressed }) => [styles.removeRef, { opacity: pressed ? 0.5 : 1 }]}>
+            <X size={15} color={colors.inkFaint} strokeWidth={2} />
+          </Pressable>
+        ) : null}
       </View>
     );
   };
@@ -615,16 +1055,29 @@ export function TopicBrowser({ query }: Props) {
     <View style={styles.root}>
       {openTopic ? (
         <Pressable
-          onPress={() => setOpenTopic(null)}
+          onPress={() => {
+            setOpenTopic(null);
+            setOpenUserTopic(null);
+          }}
           style={styles.backRow}
           accessibilityRole="button"
           accessibilityLabel="Back to topics">
           <ChevronLeft size={18} color={colors.inkMuted} strokeWidth={2} />
           <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 15 }}>
-            {openTopic.name}
+            {/* Topics created before names were title-cased are still stored
+                lowercase; present them properly rather than migrating rows. */}
+            {openUserTopic ? titleCaseName(openTopic.name) : openTopic.name}
           </Text>
-          <Text style={{ marginLeft: 'auto', color: colors.inkFaint, fontFamily: fonts.ui, fontSize: 11 }}>
-            Nave’s
+          {/* Provenance, not decoration: a topic the user built must never be
+              labelled as Nave's 1897 index. */}
+          <Text
+            style={{
+              marginLeft: 'auto',
+              color: colors.inkFaint,
+              fontFamily: fonts.ui,
+              fontSize: 11,
+            }}>
+            {openUserTopic ? 'Your topic' : 'Nave’s'}
           </Text>
         </Pressable>
       ) : null}
@@ -633,7 +1086,10 @@ export function TopicBrowser({ query }: Props) {
         <VerseListSkeleton />
       ) : error ? (
         <EmptyState title="Topics unavailable" body={error} />
-      ) : rows.length === 0 || (!openTopic && topics.length === 0) ? (
+      ) : rows.length === 0 ? (
+        // Only when there is genuinely nothing to show. Keying this off
+        // `topics.length` as well used to swallow the "Create …" row in exactly
+        // the case it exists for — a word Nave's has no entry for.
         <EmptyState
           title="No topics found"
           body={
@@ -693,6 +1149,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[4],
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  removeRef: {
+    paddingLeft: 10,
+    paddingTop: 2,
+    alignSelf: 'flex-start',
   },
   refRow: {
     flexDirection: 'row',

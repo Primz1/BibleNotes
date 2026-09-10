@@ -36,6 +36,3 @@ export async function getChapterContext(
   cache.set(cacheKey, rows);
   return rows;
 }
-
-/** Exposed for diagnostics/tests. */
-export const __verseContextCache = cache;

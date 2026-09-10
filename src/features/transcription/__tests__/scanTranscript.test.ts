@@ -1,4 +1,8 @@
-import { scanTranscript, splitWithOffsets } from '../scanTranscript';
+import {
+  scanTranscript,
+  scanTranscriptWithContext,
+  splitWithOffsets,
+} from '../scanTranscript';
 import { isAmbiguousSpan } from '../detectReferences';
 
 describe('splitWithOffsets', () => {
@@ -153,6 +157,75 @@ describe('ASR homophones', () => {
   it('handles the plural slip on Revelation', () => {
     const [hit] = scanTranscript('John saw it in Revelations chapter 21 verse 4.');
     expect(hit).toMatchObject({ bookId: 66, chapter: 21, verseStart: 4 });
+  });
+});
+
+describe('threaded carry-over context', () => {
+  it('reports the context left standing at the end of a scan', () => {
+    const { context } = scanTranscriptWithContext('Turn to Romans chapter 5 verse 8.');
+    expect(context).toEqual({ bookId: 45, chapter: 5 });
+  });
+
+  it('reports no context when no book was ever named', () => {
+    expect(scanTranscriptWithContext('Good morning, everyone.').context).toBeNull();
+  });
+
+  it('carries a book across a boundary that resets the walk', () => {
+    // The live-mode tripwire. Chunk scans are ~10s of speech, and the book
+    // was named minutes earlier: without the context threaded in, this
+    // resolves to nothing and every medium-tier detection disappears.
+    const first = scanTranscriptWithContext('Open your Bibles to Romans chapter 5.');
+    const second = scanTranscriptWithContext('Now look at verse 8.', first.context);
+
+    expect(second.candidates[0]).toMatchObject({
+      bookId: 45,
+      chapter: 5,
+      verseStart: 8,
+      source: 'carry-over',
+    });
+  });
+
+  it('finds nothing in that same second chunk without the context', () => {
+    expect(scanTranscriptWithContext('Now look at verse 8.').candidates).toEqual([]);
+  });
+
+  it('still never rates an inherited reference as high', () => {
+    const { candidates } = scanTranscriptWithContext('Look at verse 8.', {
+      bookId: 45,
+      chapter: 5,
+    });
+    expect(candidates[0].confidence).not.toBe('high');
+  });
+
+  it('lets a newly named book replace the incoming context', () => {
+    const { candidates, context } = scanTranscriptWithContext(
+      'Turn to John chapter 3 verse 16.',
+      { bookId: 45, chapter: 5 }
+    );
+    expect(candidates[0]).toMatchObject({ bookId: 43, chapter: 3 });
+    expect(context).toEqual({ bookId: 43, chapter: 3 });
+  });
+
+  it('moves the incoming context to a bare chapter', () => {
+    const { candidates, context } = scanTranscriptWithContext('Now chapter 8. And verse 1.', {
+      bookId: 45,
+      chapter: 5,
+    });
+    expect(context).toEqual({ bookId: 45, chapter: 8 });
+    expect(candidates.some((c) => c.chapter === 8 && c.verseStart === 1)).toBe(true);
+  });
+
+  it('passes the context through a chunk that names nothing', () => {
+    const { context } = scanTranscriptWithContext('And that is what he means by it.', {
+      bookId: 45,
+      chapter: 5,
+    });
+    expect(context).toEqual({ bookId: 45, chapter: 5 });
+  });
+
+  it('behaves exactly like the batch entry point when given no context', () => {
+    const text = 'John chapter 3 verse 16. Now look at verse 17.';
+    expect(scanTranscriptWithContext(text).candidates).toEqual(scanTranscript(text));
   });
 });
 

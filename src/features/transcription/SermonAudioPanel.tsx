@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   createAudioPlayer,
   setAudioModeAsync,
@@ -46,11 +46,15 @@ import {
   isLegacyCompressedAudioPath,
 } from '@/src/features/transcription/audioFiles';
 import {
+  cancelTranscription,
+  isTranscriptionCancelled,
   isWhisperNativeAvailable,
   transcribeAudioFile,
   type TranscribeProgress,
 } from '@/src/features/transcription/whisper';
 import { useSettingsStore } from '@/src/features/settings/store';
+import { noteHasScriptureRef } from '@/src/features/notes/scriptureRefs';
+import { LiveVerseChips } from '@/src/features/transcription/live/LiveVerseChips';
 import type { EditorDocument } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
 import { documentToPlainText } from '@/src/utils/plainText';
@@ -109,6 +113,8 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   // unmounted by the split view mid-run.
   const progress = useTranscriptionStore((s) => s.progress);
   const transcribingId = useTranscriptionStore((s) => s.attachmentId);
+  const cancelling = useTranscriptionStore((s) => s.cancelling);
+  const skipped = useTranscriptionStore((s) => s.skipped);
   const [detected, setDetected] = useState<DetectedReference[]>([]);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -117,8 +123,9 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   const [lastInsert, setLastInsert] = useState<InsertResult | null>(null);
 
   /** Human-readable phase for the row while a transcription is in flight. */
-  const transcribeStatus =
-    progress?.phase === 'downloading'
+  const transcribeStatus = cancelling
+    ? 'Stopping…'
+    : progress?.phase === 'downloading'
       ? `Downloading model… ${progress.progress}%`
       : progress?.phase === 'loading'
         ? 'Loading model…'
@@ -127,6 +134,21 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
           : progress?.phase === 'error'
             ? 'Transcription failed'
             : 'Preparing…';
+
+  /**
+   * Stop the run and let the recorder go again.
+   *
+   * The transcriber only notices between decode steps, so this marks intent
+   * and the run unwinds itself; `runTranscribe`'s catch does the bookkeeping.
+   */
+  const cancelTranscribe = useCallback(() => {
+    const store = useTranscriptionStore.getState();
+    if (!store.attachmentId || store.cancelling) return;
+    store.beginCancel();
+    // False means the run finished between the tap and here — harmless, the
+    // normal completion path is already unwinding it.
+    cancelTranscription();
+  }, []);
 
   const showNotice = useCallback((title: string, message: string) => {
     setSheet({ kind: 'notice', title, message });
@@ -170,7 +192,23 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
   const appendBlocks = useCallback(
     (blocks: EditorDocument['blocks']) => {
       const doc = documentRef.current;
-      onDocumentChange({ ...doc, blocks: [...doc.blocks, ...blocks] });
+      // Never place a ribbon for a reference the note already shows.
+      // `buildTranscriptBlocks` emits a scripture block for every high-tier
+      // reference in the transcript, so without this the stop-time add
+      // re-ribbons every verse Live Scripture Detection already placed during
+      // the sermon. The note screen's own append has always guarded this; this
+      // path did not, and it is the one the transcript travels.
+      const merged: EditorDocument['blocks'] = [];
+      for (const b of blocks) {
+        if (b.type === 'scripture') {
+          const label = b.label ?? '';
+          if (noteHasScriptureRef(doc.blocks, label)) continue;
+          if (noteHasScriptureRef(merged, label)) continue;
+        }
+        merged.push(b);
+      }
+      if (!merged.length) return;
+      onDocumentChange({ ...doc, blocks: [...doc.blocks, ...merged] });
     },
     [onDocumentChange]
   );
@@ -305,6 +343,12 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
       await reload();
       // No enrichment / success chatter sheets — attachment preview + verse strip are enough
     } catch (e) {
+      // A cancel is a choice, not a fault: no alert, no Sentry, and the clip
+      // is remembered as skipped so the recorder doesn't hold it against you.
+      if (isTranscriptionCancelled(e)) {
+        useTranscriptionStore.getState().markSkipped(attachmentId);
+        return;
+      }
       if (__DEV__) console.error(e);
       Sentry.captureException(e);
       showNotice(
@@ -316,7 +360,13 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         .setProgress({ phase: 'error', progress: 0, message: 'Failed' });
     } finally {
       // Release the lock even on failure, or every later attempt is refused.
-      setTimeout(() => useTranscriptionStore.getState().end(), 800);
+      // A cancel clears it at once: the whole point was to record again now,
+      // and the 800 ms is only there to let a final state be read.
+      if (useTranscriptionStore.getState().cancelling) {
+        useTranscriptionStore.getState().end();
+      } else {
+        setTimeout(() => useTranscriptionStore.getState().end(), 800);
+      }
     }
   };
 
@@ -485,23 +535,44 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
 
   return (
     <View style={styles.wrap}>
+      {/* Docked: sized against the pane, never scrolled away from its own
+          buttons. Everything below it scrolls. */}
       <RecorderControls
         noteId={noteId}
         canStart={
           !attachments.some(
-            (a) => !a.transcript && !isLegacyCompressedAudioPath(a.localPath)
+            (a) =>
+              !a.transcript &&
+              // A clip whose transcription you cancelled is a decision already
+              // made, not an oversight to be nagged about.
+              !skipped.includes(a.id) &&
+              !isLegacyCompressedAudioPath(a.localPath)
           )
         }
       />
 
-      {progress && progress.phase !== 'done' && progress.phase !== 'error' ? (
-        <TranscriptionProgressBar progress={progress} />
-      ) : null}
+      <ScrollView
+        style={styles.list}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        contentContainerStyle={{ paddingBottom: space[3] }}>
+        {/* Directly beneath the recorder that produced them, and first in the
+            list so a verse offered mid-sermon is the next thing you see. */}
+        <LiveVerseChips />
 
-      {attachments.map((att) => {
+        {progress && progress.phase !== 'done' && progress.phase !== 'error' ? (
+          <TranscriptionProgressBar
+            progress={progress}
+            cancelling={cancelling}
+            onCancel={cancelTranscribe}
+          />
+        ) : null}
+
+        {attachments.map((att) => {
         const legacy = isLegacyCompressedAudioPath(att.localPath);
         const isPlaying = playingId === att.id;
         const isBusy = transcribingId === att.id;
+        const isSkipped = !att.transcript && skipped.includes(att.id);
         return (
           <View key={att.id} style={styles.attRow}>
             {/* Playback is its own control. It used to be buried in the
@@ -543,7 +614,9 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
                     ? transcribeStatus
                     : att.transcript
                       ? att.transcript.slice(0, 120) + (att.transcript.length > 120 ? '…' : '')
-                      : 'Not transcribed yet'}
+                      : isSkipped
+                        ? 'Skipped · tap to transcribe'
+                        : 'Not transcribed yet'}
               </Text>
             </Pressable>
 
@@ -565,18 +638,19 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
         );
       })}
 
-      <DetectedReferencesStrip
-        items={detected}
-        onInsert={(item) => void insertRef(item)}
-        onDismiss={(id) => setDetected((prev) => prev.filter((d) => d.id !== id))}
-        onInsertHigh={() => {
-          const highs = detected.filter((d) => d.tier === 'high');
-          void (async () => {
-            for (const item of highs) await insertRef(item);
-          })();
-        }}
-        onDismissAll={() => setDetected([])}
-      />
+        <DetectedReferencesStrip
+          items={detected}
+          onInsert={(item) => void insertRef(item)}
+          onDismiss={(id) => setDetected((prev) => prev.filter((d) => d.id !== id))}
+          onInsertHigh={() => {
+            const highs = detected.filter((d) => d.tier === 'high');
+            void (async () => {
+              for (const item of highs) await insertRef(item);
+            })();
+          }}
+          onDismissAll={() => setDetected([])}
+        />
+      </ScrollView>
 
       <ActionSheet
         visible={sheet?.kind === 'menu'}
@@ -634,7 +708,8 @@ export function SermonAudioPanel({ noteId, document, onDocumentChange }: Props) 
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginTop: space[2], marginBottom: space[3] },
+  wrap: { flex: 1, minHeight: 0 },
+  list: { flex: 1, minHeight: 0 },
   attRow: {
     flexDirection: 'row',
     alignItems: 'center',

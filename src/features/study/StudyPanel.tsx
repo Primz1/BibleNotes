@@ -7,12 +7,13 @@ import {
   View,
 } from 'react-native';
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
-import { Check, Search as SearchIcon, X } from 'lucide-react-native';
+import { Check, NotebookPen, Search as SearchIcon, X } from 'lucide-react-native';
 
 import * as Sentry from '@sentry/react-native';
 
 import { EmptyState } from '@/src/components/EmptyState';
 import { VerseListSkeleton } from '@/src/components/Skeleton';
+import { capitalizeFirst } from '@/src/utils/displayCase';
 import { userFacingError } from '@/src/utils/userFacingError';
 import { getBibleDb } from '@/src/database/bible';
 import type { StrongsBrowseEntry, StrongsEntry } from '@/src/database/bible/queries';
@@ -43,6 +44,7 @@ import { fonts, radius, space } from '@/src/theme/tokens';
 import { formatReference, getBookById } from '@/src/utils/bookNames';
 import { AlphabetRail } from '@/src/features/study/AlphabetRail';
 import { loadLexicon, peekLexicon, type LexiconIndex } from '@/src/features/study/lexiconCache';
+import { sendVersesToNote } from '@/src/features/study/sendVersesToNote';
 
 type StudyMode = 'idle' | 'english' | 'root';
 
@@ -160,6 +162,28 @@ export function StudyPanel({
   const basketHas = useBasketStore((s) => s.hasRef);
   const currentNoteId = useNoteUiStore((s) => s.currentNoteId);
   const setBottomPaneMode = useNoteUiStore((s) => s.setBottomPaneMode);
+
+  /**
+   * Send a single search hit straight to a note, bypassing the basket.
+   *
+   * Reuses the same destination rule as every other capture path: the note you
+   * last had open, creating one only when there is none.
+   */
+  const sendOneVerseToNote = useCallback(
+    async (ref: { bookId: number; chapter: number; verse: number }) => {
+      try {
+        const result = await sendVersesToNote(
+          [ref],
+          formatReference(ref.bookId, ref.chapter, ref.verse)
+        );
+        if (result) setUndo(result);
+      } catch (e) {
+        if (__DEV__) console.error(e);
+        Sentry.captureException(e);
+      }
+    },
+    []
+  );
 
   const runStudy = useCallback(async (raw: string) => {
     const q = raw.trim();
@@ -298,9 +322,13 @@ export function StudyPanel({
   }, [pendingStrongs]);
 
   useEffect(() => {
+    // 160ms fired on nearly every keystroke, so typing "healing" ran searches
+    // for "he", "hea", "heal"… and each partial prefix-matches thousands of
+    // verses. Waiting for a real pause means the intermediate words mostly
+    // never reach the database.
     const handle = setTimeout(() => {
       void runStudy(query);
-    }, 160);
+    }, 320);
     return () => clearTimeout(handle);
   }, [query, runStudy]);
 
@@ -392,7 +420,7 @@ export function StudyPanel({
             <Text
               numberOfLines={1}
               style={{ marginTop: 2, color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13 }}>
-              {e.gloss}
+              {capitalizeFirst(e.gloss)}
             </Text>
           ) : null}
         </Pressable>
@@ -415,7 +443,9 @@ export function StudyPanel({
               ]}>
               <Text
                 style={{ color: colors.ink, fontFamily: fonts.reading, fontSize: 17 }}>
-                {w}
+                {/* Capitalised for display only — the query stays lowercase so
+                    the lexicon lookup is unaffected. */}
+                {capitalizeFirst(w)}
               </Text>
             </Pressable>
           ))}
@@ -521,33 +551,47 @@ export function StudyPanel({
 
     const v = item.verse;
     const selected = basketHas({ bookId: v.book_id, chapter: v.chapter, verse: v.verse });
+    const ref = { bookId: v.book_id, chapter: v.chapter, verse: v.verse };
     return (
-      <Pressable
-        onPress={() =>
-          toggleRef(
-            { bookId: v.book_id, chapter: v.chapter, verse: v.verse },
-            sourceMeta
-          )
-        }
-        style={[styles.verseRow, { borderBottomColor: colors.line }]}>
-        <View
-          style={[
-            styles.check,
-            {
-              borderColor: selected ? colors.accent : colors.line,
-            },
+      <View style={[styles.verseRow, { borderBottomColor: colors.line }]}>
+        <Pressable
+          onPress={() => toggleRef(ref, sourceMeta)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: selected }}
+          style={({ pressed }) => [
+            styles.verseRowBody,
+            { opacity: pressed ? 0.6 : 1 },
           ]}>
-          {selected ? <Check size={14} color={colors.accent} strokeWidth={2.4} /> : null}
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-            {formatReference(v.book_id, v.chapter, v.verse)}
-          </Text>
-          <View style={{ marginTop: 4 }}>
-            {emphasizeTerm(v.text, englishTerm || v.matchedWord || '', colors.ink, colors.inkMuted)}
+          <View style={[styles.check, { borderColor: selected ? colors.accent : colors.line }]}>
+            {selected ? <Check size={14} color={colors.accent} strokeWidth={2.4} /> : null}
           </View>
-        </View>
-      </Pressable>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
+              {formatReference(v.book_id, v.chapter, v.verse)}
+            </Text>
+            <View style={{ marginTop: 4 }}>
+              {emphasizeTerm(
+                v.text,
+                englishTerm || v.matchedWord || '',
+                colors.ink,
+                colors.inkMuted
+              )}
+            </View>
+          </View>
+        </Pressable>
+
+        {/* A direct route to a note. The basket is right for gathering a set
+            across several searches, but it is three steps for the commoner
+            case of finding one verse and wanting to keep it. */}
+        <Pressable
+          onPress={() => void sendOneVerseToNote(ref)}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={`Send ${formatReference(v.book_id, v.chapter, v.verse)} to a note`}
+          style={({ pressed }) => [styles.verseSend, { opacity: pressed ? 0.5 : 1 }]}>
+          <NotebookPen size={16} color={colors.inkFaint} strokeWidth={1.9} />
+        </Pressable>
+      </View>
     );
   };
 
@@ -778,6 +822,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.chip,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  verseRowBody: { flexDirection: 'row', gap: space[3], flex: 1 },
+  verseSend: { paddingLeft: space[3], paddingTop: 2, alignSelf: 'flex-start' },
   verseRow: {
     flexDirection: 'row',
     gap: 12,

@@ -22,30 +22,40 @@ type Props = {
   onAdd: (destination: TranscriptDestination, keepAudio: boolean) => void;
 };
 
-type Chunk = { text: string; highlighted: boolean };
+/** `reference` is what makes a chunk a link; plain prose carries null. */
+type Chunk = { text: string; reference: DetectedReference | null };
 
 /**
- * Split the transcript around detected reference spans so they can be tinted
+ * Split the transcript around detected reference spans so they can be marked
  * in place. Ranges are precomputed with the transcript, so this is a slice
  * walk rather than a parse.
+ *
+ * The reference travels with its chunk rather than a bare `highlighted` flag:
+ * the span is the reader's way *to* the verse, and it cannot open what it
+ * cannot name.
  */
 export function buildChunks(transcript: string, references: DetectedReference[]): Chunk[] {
   const spans = references
-    .map((r) => r.charRange)
-    .filter(([a, b]) => b > a && a >= 0 && b <= transcript.length)
-    .sort((a, b) => a[0] - b[0]);
+    .filter((r) => {
+      const [a, b] = r.charRange;
+      return b > a && a >= 0 && b <= transcript.length;
+    })
+    .sort((a, b) => a.charRange[0] - b.charRange[0]);
 
   const chunks: Chunk[] = [];
   let cursor = 0;
-  for (const [start, end] of spans) {
+  for (const reference of spans) {
+    const [start, end] = reference.charRange;
     // Overlapping sentences would double-render; keep the first.
     if (start < cursor) continue;
-    if (start > cursor) chunks.push({ text: transcript.slice(cursor, start), highlighted: false });
-    chunks.push({ text: transcript.slice(start, end), highlighted: true });
+    if (start > cursor) {
+      chunks.push({ text: transcript.slice(cursor, start), reference: null });
+    }
+    chunks.push({ text: transcript.slice(start, end), reference });
     cursor = end;
   }
   if (cursor < transcript.length) {
-    chunks.push({ text: transcript.slice(cursor), highlighted: false });
+    chunks.push({ text: transcript.slice(cursor), reference: null });
   }
   return chunks.filter((c) => c.text.length > 0);
 }
@@ -75,6 +85,15 @@ export function TranscriptSheet({
 
   const chunks = useMemo(() => buildChunks(transcript, references), [transcript, references]);
   const highTier = references.filter((r) => r.tier === 'high').length;
+  /**
+   * The verse the reader has opened from the transcript, if any.
+   *
+   * Shown here rather than by navigating to the reader: this sheet is a
+   * decision point — the whole transcript is about to go somewhere — and
+   * leaving it to check a verse would abandon that decision. The text is
+   * already on the detection, so opening one costs no read.
+   */
+  const [openRef, setOpenRef] = useState<DetectedReference | null>(null);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose} transparent>
@@ -121,10 +140,23 @@ export function TranscriptSheet({
                     lineHeight: 24,
                   }}>
                   {chunks.map((chunk, i) =>
-                    chunk.highlighted ? (
+                    chunk.reference ? (
+                      // Ink, not a fill: a tinted block over a whole sentence
+                      // reads as selection, and the span is a way through to
+                      // the verse rather than a highlight. Underline carries
+                      // "this is a link" without a second colour.
                       <Text
                         key={i}
-                        style={{ color: colors.accent, backgroundColor: colors.accentTint }}>
+                        accessibilityRole="link"
+                        accessibilityLabel={`Open ${chunk.reference.label}`}
+                        onPress={() => {
+                          const next = chunk.reference;
+                          setOpenRef((prev) => (prev?.id === next?.id ? null : next));
+                        }}
+                        style={{
+                          color: colors.accent,
+                          textDecorationLine: 'underline',
+                        }}>
                         {chunk.text}
                       </Text>
                     ) : (
@@ -133,6 +165,37 @@ export function TranscriptSheet({
                   )}
                 </Text>
               </ScrollView>
+
+              {openRef ? (
+                <View style={[styles.versePanel, { borderTopColor: colors.line }]}>
+                  <View style={styles.verseHead}>
+                    <Text
+                      style={{
+                        color: colors.accent,
+                        fontFamily: fonts.uiMedium,
+                        fontSize: 13,
+                      }}>
+                      {openRef.label}
+                    </Text>
+                    <Pressable
+                      onPress={() => setOpenRef(null)}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel="Close verse">
+                      <X size={16} color={colors.inkFaint} />
+                    </Pressable>
+                  </View>
+                  <Text
+                    style={{
+                      color: colors.ink,
+                      fontFamily: fonts.reading,
+                      fontSize: 15,
+                      lineHeight: 23,
+                    }}>
+                    {openRef.preview}
+                  </Text>
+                </View>
+              ) : null}
 
               <View style={[styles.footer, { borderTopColor: colors.line }]}>
                 <View style={[styles.segment, { backgroundColor: colors.surfaceSunken }]}>
@@ -247,6 +310,20 @@ const styles = StyleSheet.create({
     paddingTop: space[3],
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: space[2],
+  },
+  // No fill and no card: the verse is Scripture arriving in place, and a
+  // panel that announces itself would compete with the transcript above it.
+  versePanel: {
+    paddingHorizontal: space[5],
+    paddingTop: space[3],
+    paddingBottom: space[1],
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: space[2],
+  },
+  verseHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   segment: {
     flexDirection: 'row',

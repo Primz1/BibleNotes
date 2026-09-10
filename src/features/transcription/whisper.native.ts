@@ -6,6 +6,11 @@ import {
   readWavPcm,
 } from '@/src/features/transcription/audioFiles';
 import {
+  buildLivePrompt,
+  type LivePromptMode,
+} from '@/src/features/transcription/live/livePrompt';
+import { TranscriptionCancelledError } from '@/src/features/transcription/transcriptionCancel';
+import {
   WHISPER_MODELS,
   type WhisperModelId,
 } from '@/src/features/transcription/whisperModels';
@@ -16,6 +21,10 @@ import {
 
 export type { WhisperModelId } from '@/src/features/transcription/whisperModels';
 export { WHISPER_MODELS } from '@/src/features/transcription/whisperModels';
+export {
+  TranscriptionCancelledError,
+  isTranscriptionCancelled,
+} from '@/src/features/transcription/transcriptionCancel';
 
 export type TranscribeProgress = {
   phase: 'checking' | 'downloading' | 'loading' | 'transcribing' | 'done' | 'error';
@@ -44,6 +53,47 @@ type WhisperContextLike = {
 
 let context: WhisperContextLike | null = null;
 let loadedModelPath: string | null = null;
+
+/**
+ * The file transcription currently in flight, if any.
+ *
+ * `transcribeData` hands back a `stop()` alongside its promise and the batch
+ * path used to drop it, which left no way out of a run once it started — on a
+ * long sermon that is minutes of the phone being busy with a clip the user has
+ * already decided against.
+ *
+ * `stop` is null until whisper is actually decoding: a cancel can arrive while
+ * the model is still downloading or loading, so `cancelled` is the durable
+ * signal and every await in `transcribeAudioFile` re-checks it.
+ */
+type ActiveTranscription = { stop: (() => void) | null; cancelled: boolean };
+
+let activeTranscription: ActiveTranscription | null = null;
+
+/**
+ * Ask the in-flight file transcription to stop.
+ *
+ * Returns false when there was nothing running, so the caller can tell a real
+ * cancel from a tap that raced the run finishing on its own. Live-mode chunks
+ * are deliberately untouched — they are bounded by their own window and stop
+ * with the session.
+ */
+export function cancelTranscription(): boolean {
+  const active = activeTranscription;
+  if (!active || active.cancelled) return false;
+  active.cancelled = true;
+  try {
+    active.stop?.();
+  } catch {
+    // Already finished or torn down — the flag still ends the run.
+  }
+  return true;
+}
+
+/** True while a cancellable file transcription is running. */
+export function isTranscribing(): boolean {
+  return activeTranscription != null;
+}
 
 function modelsDir(): Directory {
   return new Directory(Paths.document, 'whisper-models');
@@ -224,21 +274,33 @@ export async function transcribeAudioFile(
   const modelId = opts.modelId ?? 'base.en';
   const onProgress = opts.onProgress;
 
+  // One cancellable run at a time — the caller already holds the app-wide
+  // transcription lock, and whisper.rn has a single native context anyway.
+  const active: ActiveTranscription = { stop: null, cancelled: false };
+  activeTranscription = active;
+
+  const throwIfCancelled = () => {
+    if (active.cancelled) throw new TranscriptionCancelledError();
+  };
+
   whisperIdleUnloader.noteStart();
   try {
     const modelPath = await ensureWhisperModel(modelId, onProgress);
+    throwIfCancelled();
     const ctx = await getContext(modelPath, onProgress);
+    throwIfCancelled();
 
     onProgress?.({ phase: 'transcribing', progress: 0, message: 'Reading audio…' });
 
     const { pcm, channels } = readWavPcm(audioUri);
     const mono = toMonoInt16(pcm, channels);
+    throwIfCancelled();
 
     onProgress?.({ phase: 'transcribing', progress: 0, message: 'Transcribing…' });
 
     // Sermon-tuned defaults: English, vocab prompt, greedy decode + modest beam.
     // Model size (Settings) remains the biggest accuracy lever on-device.
-    const { promise } = ctx.transcribeData(mono, {
+    const { stop, promise } = ctx.transcribeData(mono, {
       language: 'en',
       prompt: SERMON_WHISPER_PROMPT,
       temperature: 0,
@@ -253,10 +315,114 @@ export async function transcribeAudioFile(
       },
     });
 
-    const { result } = await promise;
+    active.stop = stop;
+    // A cancel that landed between building the call and storing its handle
+    // set the flag but had no `stop` to reach for. Honour it now.
+    if (active.cancelled) stop();
+
+    let result: string | undefined;
+    try {
+      ({ result } = await promise);
+    } catch (e) {
+      // An aborted decode may reject rather than resolve, depending on where
+      // whisper.cpp was when it was stopped. A cancel is not a failure.
+      throwIfCancelled();
+      throw e;
+    }
+    // Stopping mid-decode still resolves with the partial text on some
+    // versions; the user asked for none of it.
+    throwIfCancelled();
+
     const text = (result ?? '').trim();
     onProgress?.({ phase: 'done', progress: 100, message: 'Done' });
     return text;
+  } finally {
+    // Only clear the slot if it is still ours, so a run that overlapped a
+    // later one cannot blank out the newer handle on its way out.
+    if (activeTranscription === active) activeTranscription = null;
+    whisperIdleUnloader.noteEnd();
+  }
+}
+
+/**
+ * Live-window prompt construction lives in `live/livePrompt.ts` (static
+ * vocabulary bias + optional rolling prior-window text).
+ */
+
+/** True when a context for this model is already resident. */
+function isContextLoadedFor(modelPath: string): boolean {
+  return context != null && loadedModelPath === modelPath;
+}
+
+export type PcmChunkTranscription = {
+  text: string;
+  /**
+   * The native context had to be initialised for this chunk. Between chunks
+   * the idle unloader's active count is zero, so an OS memory-pressure event
+   * can release the model and make the next chunk pay a full load. Phase 0
+   * counts these rather than assuming: if they turn out to be common, the fix
+   * is to pin the model for the session, but that trades away memory-pressure
+   * reclaim and should not be done on a guess.
+   */
+  modelReloaded: boolean;
+  transcribeMs: number;
+};
+
+/**
+ * Transcribe one live window of raw int16 PCM.
+ *
+ * Separate from `transcribeAudioFile` because live mode never touches disk —
+ * the PCM comes straight from the capture callback — and because the decode
+ * settings differ: greedy rather than a beam search, since a ten-second window
+ * has a latency budget the whole-recording path does not.
+ *
+ * Callers must serialize: whisper.rn holds one native context and a second
+ * concurrent call throws "Context is already transcribing".
+ */
+export async function transcribePcmChunk(
+  pcm: ArrayBuffer,
+  opts: {
+    modelId?: WhisperModelId;
+    /** Prior window text for continuity. Ignored when promptMode is static. */
+    previousText?: string;
+    promptMode?: LivePromptMode;
+  } = {}
+): Promise<PcmChunkTranscription> {
+  if (!isWhisperNativeAvailable()) {
+    throw new Error('Live transcription needs a development build.');
+  }
+
+  // Default stays Tiny only for callers that have not opted into the live
+  // settings path; RecorderHost / LiveSession pass the chosen model explicitly.
+  const modelId = opts.modelId ?? 'tiny.en';
+  const promptMode = opts.promptMode ?? 'rolling';
+  whisperIdleUnloader.noteStart();
+  try {
+    const modelPath = await ensureWhisperModel(modelId);
+    const modelReloaded = !isContextLoadedFor(modelPath);
+    const ctx = await getContext(modelPath);
+
+    const startedAt = Date.now();
+    const { promise } = ctx.transcribeData(pcm, {
+      language: 'en',
+      prompt: buildLivePrompt(promptMode, opts.previousText),
+      temperature: 0,
+      beamSize: 1,
+      // Bound the decode. On a failed compression-ratio or logprob check
+      // whisper.cpp retries the window at rising temperature, up to six
+      // passes — which is unbounded latency inside a loop that has to keep
+      // pace with speech. Live mode would rather return a poor window on time
+      // than a better one after the preacher has moved on; the stop-time pass
+      // re-reads the whole recording with retries enabled anyway.
+      temperatureInc: 0,
+    });
+    const { result } = await promise;
+
+    return {
+      text: (result ?? '').trim(),
+      modelReloaded,
+      transcribeMs: Date.now() - startedAt,
+    };
   } finally {
     whisperIdleUnloader.noteEnd();
   }
@@ -273,3 +439,19 @@ export async function releaseWhisper(): Promise<void> {
 }
 
 registerWhisperReleaser(releaseWhisper);
+
+/**
+ * Keep the model resident for a whole live session.
+ *
+ * Live mode is idle between windows, which is exactly when memory pressure
+ * takes the model away — a Phase 0 run turning windows around in 2.3s lost
+ * 19.7s to one reload, and the queue behind it never caught up. Held from
+ * session start to session stop, so the gaps stop looking like an opportunity.
+ */
+export function holdWhisperModel(): void {
+  whisperIdleUnloader.hold();
+}
+
+export function releaseWhisperHold(): void {
+  whisperIdleUnloader.releaseHold();
+}

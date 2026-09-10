@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 import { ChevronDown } from 'lucide-react-native';
@@ -30,7 +30,26 @@ type Props = {
   verseStart?: number;
   verseEnd?: number | null;
   initiallyOpen?: boolean;
+  /**
+   * Second tap within {@link DOUBLE_TAP_MS}, when supplied.
+   *
+   * Both gestures have to live on this one Pressable. Wrapping the ribbon in an
+   * outer Pressable — which is what the note editor did — meant the wrapper
+   * swallowed every tap and the ribbon could never open at all.
+   */
+  onDoubleTap?: () => void;
+  /** Long-press, for a host that wants an edit affordance on the ribbon. */
+  onLongPress?: () => void;
+  /**
+   * Reported to assistive tech only. The visual belongs to the host: in a note
+   * the whole card is washed, because Backspace removes the card rather than
+   * just the ribbon, and painting both would double the tint.
+   */
+  selected?: boolean;
 };
+
+/** Generous: these ribbons sit inside a text editor, not a button bar. */
+const DOUBLE_TAP_MS = 320;
 
 export function RibbonVerse({
   label,
@@ -39,6 +58,9 @@ export function RibbonVerse({
   verseStart: verseStartProp,
   verseEnd: verseEndProp,
   initiallyOpen = false,
+  onDoubleTap,
+  onLongPress,
+  selected = false,
 }: Props) {
   const { colors } = useTheme();
   const translation = useBibleStore((s) => s.translation);
@@ -128,7 +150,46 @@ export function RibbonVerse({
     };
   }, [open, bookId, chapter, verseStart, verseEnd, translation]);
 
-  const toggle = () => setOpen((v) => !v);
+  const lastTapAt = useRef(0);
+  const pendingTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingTap.current) clearTimeout(pendingTap.current);
+    };
+  }, []);
+
+  /**
+   * Single tap opens or closes; a quick second tap arms for Backspace.
+   *
+   * The open/close is delayed until the double-tap window expires so a
+   * double-tap never flickers the panel open then shut. Both gestures live on
+   * this one Pressable — nesting a wrapper used to swallow every tap.
+   */
+  const onPress = () => {
+    const now = Date.now();
+    if (onDoubleTap && now - lastTapAt.current < DOUBLE_TAP_MS) {
+      lastTapAt.current = 0;
+      if (pendingTap.current) {
+        clearTimeout(pendingTap.current);
+        pendingTap.current = null;
+      }
+      onDoubleTap();
+      return;
+    }
+
+    lastTapAt.current = now;
+    if (!onDoubleTap) {
+      setOpen((v) => !v);
+      return;
+    }
+
+    if (pendingTap.current) clearTimeout(pendingTap.current);
+    pendingTap.current = setTimeout(() => {
+      pendingTap.current = null;
+      setOpen((v) => !v);
+    }, DOUBLE_TAP_MS);
+  };
 
   const onWordPress = (word: string, strongs?: string | null) => {
     void openWordStudy(word, strongs);
@@ -141,7 +202,18 @@ export function RibbonVerse({
         styles.wrap,
         open && { borderLeftColor: colors.accent, borderLeftWidth: 2, paddingLeft: 12 },
       ]}>
-      <Pressable onPress={toggle} style={styles.header} accessibilityRole="button">
+      <Pressable
+        onPress={onPress}
+        onLongPress={onLongPress}
+        delayLongPress={350}
+        style={styles.header}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open, selected }}
+        accessibilityHint={
+          onDoubleTap
+            ? 'Tap to open the verse. Double-tap to select it, then Backspace to remove.'
+            : undefined
+        }>
         <Text
           style={[
             styles.ref,

@@ -76,6 +76,15 @@ type Props = {
   onInsertVerse?: (label: string) => void;
 };
 
+/** Everything a chapter load depends on, as one comparable value. */
+function passageKey(
+  bookId: number,
+  chapter: number,
+  translation: string,
+  interlinear: boolean
+): string {
+  return `${bookId}:${chapter}:${translation}:${interlinear ? 'int' : 'lin'}`;
+}
 
 export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const { colors } = useTheme();
@@ -147,6 +156,12 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
   const scrollActive = useSharedValue(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadSeqRef = useRef(0);
+  /**
+   * What `verses`/`interlinearVerses` currently hold — the passage they were
+   * actually loaded for, not the one being asked for. A pending scroll can
+   * only be honoured once the two agree; see the pending-verse effect.
+   */
+  const loadedForRef = useRef<string | null>(null);
 
   const book = getBookById(bookId);
   const hasLexicon = translation === 'BSB';
@@ -181,6 +196,10 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
 
       if (!isCurrentLoad()) return;
 
+      // Set from this load's own closure, so it always describes the rows
+      // being committed on the next line rather than whatever the reader has
+      // since been asked to show.
+      loadedForRef.current = passageKey(bookId, chapter, translation, interlinear);
       setVerses(rows);
       setWordsByVerse(new Map());
       setNotesByVerse(new Map());
@@ -232,6 +251,9 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       if (!isCurrentLoad()) return;
       if (__DEV__) console.error(e);
       Sentry.captureException(e);
+      // A failed load still settles this passage: without it a pending scroll
+      // would wait forever for rows that are never coming.
+      loadedForRef.current = passageKey(bookId, chapter, translation, interlinear);
       setVerses([]);
       setWordsByVerse(new Map());
       setNotesByVerse(new Map());
@@ -466,8 +488,19 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
 
   // A verse picked in the picker can only be scrolled to once its chapter has
   // actually loaded, so the request is parked until `verses` catches up.
+  //
+  // `loading` alone is not that signal. The interlinear toggle sets the request
+  // in the same batch that switches mode, so this effect runs in that render
+  // alongside the one that kicks off the reload — reading a `loading` that is
+  // still false and rows that still belong to the previous mode. It consumed
+  // the request there, found nothing to scroll to, and dropped it, which is why
+  // switching to interlinear landed back at verse 1. The other callers only
+  // escape that by setting the request from an effect, one render later.
+  // So wait for the loaded rows to describe the passage being asked for, and
+  // leave the request pending until they do.
   useEffect(() => {
     if (pendingVerse == null || loading) return;
+    if (loadedForRef.current !== passageKey(bookId, chapter, translation, interlinear)) return;
     const { verse: target, mark } = pendingVerse;
     setPendingVerse(null);
     const index = interlinear
@@ -480,7 +513,16 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
       verseListRef.current?.scrollToIndex({ index, animated: false });
     }
     if (mark) setHighlightVerse(target);
-  }, [pendingVerse, loading, interlinear, verses, interlinearVerses]);
+  }, [
+    pendingVerse,
+    loading,
+    interlinear,
+    verses,
+    interlinearVerses,
+    bookId,
+    chapter,
+    translation,
+  ]);
 
   // Study / Search "Open in reader" — apply after the target chapter is loaded
   // (and after syncChapter has cleared any prior selection).

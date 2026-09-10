@@ -4,7 +4,6 @@ import {
   consecutiveBulletIndex,
   getBulletListStyle,
 } from '@/src/features/notes/bulletListStyle';
-import { formatReference, getBookById } from '@/src/utils/bookNames';
 
 function bulletMarkdownPrefix(blocks: Block[], index: number): string {
   const b = blocks[index];
@@ -137,8 +136,3 @@ function escapeHtml(s: string) {
     .replace(/"/g, '&quot;');
 }
 
-export function verseLabel(bookId: number, chapter: number, verse: number) {
-  return formatReference(bookId, chapter, verse);
-}
-
-void getBookById;

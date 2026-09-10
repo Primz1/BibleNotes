@@ -69,4 +69,58 @@ describe('whisper idle unloader', () => {
     await unloader.releaseIfIdle(); // mid-job → must not release
     expect(release).not.toHaveBeenCalled();
   });
+
+  describe('session hold', () => {
+    it('survives memory pressure in the gap between windows', async () => {
+      // The Phase 0 run lost 19.7s to exactly this: live mode is idle between
+      // windows, pressure fired in a gap, and the reload stalled the queue.
+      const release = jest.fn().mockResolvedValue(undefined);
+      const unloader = createIdleUnloader({ idleMs: 1000, release });
+
+      unloader.hold();
+      unloader.noteStart();
+      unloader.noteEnd(); // window done — idle, but the session still holds
+
+      await unloader.releaseIfIdle();
+      expect(release).not.toHaveBeenCalled();
+    });
+
+    it('ignores the idle timer while held', async () => {
+      const release = jest.fn().mockResolvedValue(undefined);
+      const unloader = createIdleUnloader({ idleMs: 1000, release });
+
+      unloader.hold();
+      unloader.noteStart();
+      unloader.noteEnd();
+      jest.advanceTimersByTime(100000);
+      await Promise.resolve();
+      expect(release).not.toHaveBeenCalled();
+    });
+
+    it('re-arms the idle timer once the session lets go', async () => {
+      const release = jest.fn().mockResolvedValue(undefined);
+      const unloader = createIdleUnloader({ idleMs: 1000, release });
+
+      unloader.hold();
+      unloader.releaseHold();
+      jest.advanceTimersByTime(1000);
+      await Promise.resolve();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds until the last session lets go', async () => {
+      const release = jest.fn().mockResolvedValue(undefined);
+      const unloader = createIdleUnloader({ idleMs: 1000, release });
+
+      unloader.hold();
+      unloader.hold();
+      unloader.releaseHold();
+      await unloader.releaseIfIdle();
+      expect(release).not.toHaveBeenCalled();
+
+      unloader.releaseHold();
+      await unloader.releaseIfIdle();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+  });
 });

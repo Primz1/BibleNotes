@@ -6,29 +6,19 @@
  * component imports it). There is therefore no image memory or disk cache to cap
  * or clear today.
  *
- * These functions are intentionally no-ops rather than static imports of
- * `expo-image`: importing a module that isn't installed would break the Metro
- * bundle. When image attachments are added (schema already allows
- * `attachments.kind = 'image'`), wire the bodies to the verified expo-image API:
- *   - `Image.clearMemoryCache()` / `Image.clearDiskCache()`
- *   - `Image.configureCache({ maxMemoryCost, maxMemoryCount })` (iOS) to cap RAM
- * and set `cachePolicy="disk"` + `recyclingKey` on list images.
+ * This is intentionally a no-op rather than a static import of `expo-image`:
+ * importing a module that isn't installed would break the Metro bundle. When
+ * image attachments are added (schema already allows `attachments.kind =
+ * 'image'`), wire the body to the verified expo-image API — `clearMemoryCache`
+ * / `clearDiskCache`, and `configureCache({ maxMemoryCost, maxMemoryCount })`
+ * on iOS to cap RAM — and set `cachePolicy="disk"` + `recyclingKey` on list
+ * images.
+ *
+ * The disk-clear and memory-cap counterparts were removed as unreferenced;
+ * add them back alongside the real implementation rather than ahead of it.
  */
 
 /** Drop the in-memory image cache (RAM). No-op until expo-image is adopted. */
 export async function clearImageMemoryCache(): Promise<boolean> {
   return false;
 }
-
-/** Drop the on-disk image cache. No-op until expo-image is adopted. */
-export async function clearImageDiskCache(): Promise<boolean> {
-  return false;
-}
-
-/** Apply a RAM ceiling to the image memory cache (iOS). No-op until adopted. */
-export function configureImageMemoryCap(): void {
-  // Intentionally empty — see file header.
-}
-
-/** Whether image cache management is wired to a real image library. */
-export const IMAGE_CACHE_ACTIVE = false;

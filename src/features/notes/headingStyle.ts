@@ -1,4 +1,4 @@
-import type { Block, HeadingBlock, HeadingLevel } from '@/src/types/blocks';
+import type { HeadingBlock, HeadingLevel } from '@/src/types/blocks';
 
 export type { HeadingLevel };
 
@@ -14,10 +14,6 @@ export const HEADING_LEVELS: { level: HeadingLevel; label: string; preview: stri
 
 export function getHeadingLevel(block: HeadingBlock): HeadingLevel {
   return block.level ?? 2;
-}
-
-export function isHeadingUnderlined(block: HeadingBlock): boolean {
-  return block.underline === true;
 }
 
 /** Font size / line height per level, in the reading scale. */
@@ -41,10 +37,4 @@ export function headingBlockFields(
   const out = { level: level ?? 2 } as Pick<HeadingBlock, 'level' | 'underline'>;
   if (underline) out.underline = true;
   return out;
-}
-
-/** Markdown prefix for export (`#`, `##`, `###`). */
-export function headingMarkdownPrefix(block: Block): string {
-  if (block.type !== 'heading') return '##';
-  return '#'.repeat(getHeadingLevel(block));
 }

@@ -3,7 +3,12 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { getVerseByRef, searchVerses, type VerseRow } from '@/src/database/bible/queries';
 import { formatReference } from '@/src/utils/bookNames';
 import { tokenizeSearch } from '@/src/utils/searchQuery';
-import { scanTranscript, type RawCandidate } from './scanTranscript';
+import {
+  scanTranscript,
+  scanTranscriptWithContext,
+  type CarryOverContext,
+  type RawCandidate,
+} from './scanTranscript';
 
 /**
  * Turn a finished transcript into references worth putting in a note.
@@ -148,6 +153,9 @@ async function findQuotations(
 
     let hits: VerseRow[] = [];
     try {
+      // Deliberately un-broadened: recovering a citation nobody spoke aloud
+      // only works if the whole phrase is present. Any-word matches here would
+      // attach confident-looking references to verses the preacher never read.
       hits = await searchVerses(db, span, translation, 3);
     } catch {
       continue;
@@ -203,4 +211,44 @@ export async function detectReferences(
 
   const quotes = await findQuotations(bibleDb, transcript, translation, seen);
   return [...validated, ...quotes];
+}
+
+export type ChunkScanResult = {
+  references: DetectedReference[];
+  /** Thread into the next chunk so the walk continues across the boundary. */
+  context: CarryOverContext | null;
+};
+
+/**
+ * Per-chunk detection for live mode.
+ *
+ * Deliberately *not* `detectReferences`: that also runs `findQuotations`,
+ * whose gates (eight-word minimum, twelve-word spans, a uniqueness margin
+ * against the runner-up) were tuned against a whole sermon. A ten-second chunk
+ * is roughly twenty-five words, so every span it could form is too short to be
+ * distinctive — the precise noise those gates exist to suppress — and it would
+ * cost up to twelve FTS queries per chunk, several hundred times a sermon.
+ *
+ * Quotation recovery still runs once, at stop, over the full transcript.
+ */
+export async function scanChunkReferences(
+  bibleDb: SQLiteDatabase,
+  text: string,
+  translation = 'WEB',
+  context: CarryOverContext | null = null
+): Promise<ChunkScanResult> {
+  const scan = scanTranscriptWithContext(text, context);
+  const references: DetectedReference[] = [];
+  const seen = new Set<string>();
+
+  for (const c of scan.candidates) {
+    const v = await validate(bibleDb, c, translation);
+    if (!v) continue;
+    const key = refKey(v.bookId, v.chapter, v.verseStart, v.verseEnd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    references.push(v);
+  }
+
+  return { references, context: scan.context };
 }

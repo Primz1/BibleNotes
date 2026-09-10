@@ -297,13 +297,6 @@ export function persistRecordingFile(sourceUri: string, attachmentId: string): s
   throw new Error('Recording file not found after stop.');
 }
 
-export function attachmentFileUri(attachmentId: string): string {
-  const wav = new File(audioDir(), `${attachmentId}.wav`);
-  if (wav.exists) return wav.uri;
-  // Legacy m4a recordings from before Whisper-compatible capture
-  return new File(audioDir(), `${attachmentId}.m4a`).uri;
-}
-
 export function deleteAttachmentFile(localPath: string): void {
   try {
     const file = new File(localPath);

@@ -15,6 +15,12 @@ import {
 } from '@/src/features/transcription/recorderStore';
 import { saveRecordingToNote } from '@/src/features/transcription/saveRecording';
 import { LiveWavWriter, SERMON_STREAM } from '@/src/features/transcription/audioFiles';
+import { LiveSession } from '@/src/features/transcription/live/liveSession';
+import { useLiveDetectionStore } from '@/src/features/transcription/live/liveDetectionStore';
+import { isWhisperNativeAvailable } from '@/src/features/transcription/whisper';
+import { getBibleDb } from '@/src/database/bible';
+import { useBibleStore } from '@/src/features/bible/store';
+import { useSettingsStore } from '@/src/features/settings/store';
 import { userFacingError } from '@/src/utils/userFacingError';
 
 /** Below roughly 100 ms of audio there is nothing worth keeping. */
@@ -63,6 +69,12 @@ export function RecorderHost() {
   const lastLevelAtRef = useRef(0);
   /** Owner of the in-flight capture, claimed by `start` and held until it ends. */
   const noteIdRef = useRef<string | null>(null);
+  /**
+   * Live Scripture Detection (Beta), spec §6 Phase 0. Null whenever the
+   * feature is off — which is the default — so the capture path below is
+   * untouched for everyone else.
+   */
+  const liveRef = useRef<LiveSession | null>(null);
 
   const { stream } = useAudioStream({
     sampleRate: SERMON_STREAM.sampleRate,
@@ -78,6 +90,10 @@ export function RecorderHost() {
       // Copy — native may reuse the underlying buffer.
       const pcm = new Uint8Array(buffer.data.slice(0));
       writer.append(pcm);
+      // Second consumer of the same copy: no disk round-trip, no re-reading
+      // the in-progress WAV. `pushPcm` appends and returns; transcription
+      // drains asynchronously and never blocks capture.
+      liveRef.current?.pushPcm(pcm);
 
       const now = Date.now();
       if (now - lastLevelAtRef.current >= LEVEL_INTERVAL_MS) {
@@ -100,6 +116,81 @@ export function RecorderHost() {
     segmentStartRef.current = 0;
     writerRef.current = null;
     noteIdRef.current = null;
+  }, []);
+
+  /**
+   * Spin up live detection if the beta flag is on.
+   *
+   * Deliberately fire-and-forget and deliberately silent on failure: this is
+   * an opt-in beta running alongside the recording, and nothing it does may
+   * put a live sermon capture at risk. Read the flag and translation from the
+   * stores imperatively so the buffer callback never re-subscribes.
+   */
+  const startLiveDetection = useCallback(async (noteId: string) => {
+    if (!useSettingsStore.getState().liveVerseDetection) return;
+    if (!isWhisperNativeAvailable()) return;
+    try {
+      const bibleDb = await getBibleDb();
+      // The recording may have been stopped while the database opened.
+      if (statusRef.current === 'idle') return;
+      useLiveDetectionStore.getState().begin(noteId);
+      const modelId = useSettingsStore.getState().liveWhisperModel;
+      liveRef.current = new LiveSession({
+        bibleDb,
+        translation: useBibleStore.getState().translation,
+        // Live model is independent of the batch-mode setting (spec §2).
+        // Default is base.en for the accuracy pass; Tiny stays selectable.
+        modelId,
+        onDetection: ({ reference }) => {
+          // Same tier contract as batch mode: high goes in, medium is offered
+          // for confirmation and never written unasked (spec §5).
+          const live = useLiveDetectionStore.getState();
+          if (reference.tier === 'high') live.enqueue(reference);
+          else live.offer(reference);
+        },
+        // One compact line per window, so a two-minute smoke test shows
+        // whether anything is working without waiting for the run to end.
+        onChunk: (c) => {
+          const found = c.detections.length
+            ? c.detections.map((d) => `${d.label}/${d.tier[0]}`).join(' ')
+            : '—';
+          console.log(
+            `[live-verse] c${c.index} ${(c.transcribeMs / 1000).toFixed(1)}s ` +
+              `rms${c.rms.toFixed(3)} q${c.queueDepth}` +
+              `${c.error ? ` ERR ${c.error}` : ''} | ${found} | ${c.text.slice(0, 60)}`
+          );
+        },
+      });
+    } catch (e) {
+      Sentry.captureException(e);
+    }
+  }, []);
+
+  /**
+   * Finish live detection and hand the native context back.
+   *
+   * Awaited before the recording is saved, because whisper.rn holds one
+   * context: if a chunk is still decoding when the stop-time transcription
+   * starts, that throws "Context is already transcribing".
+   */
+  const stopLiveDetection = useCallback(async () => {
+    const session = liveRef.current;
+    liveRef.current = null;
+    // Stop accepting new detections, but leave the queue and its owning note
+    // intact so anything found in the final windows still reaches the note.
+    useLiveDetectionStore.getState().end();
+    if (!session) return;
+    try {
+      const metrics = await session.stop();
+      // Deliberately not behind __DEV__. The §6 gate run has to happen on a
+      // release build — a dev build keeps Metro attached and ships unminified
+      // JS, which would make the battery leg meaningless — and this is the
+      // only way the numbers leave the device. Read with:
+      //   adb logcat -s ReactNativeJS | grep live-verse
+      console.log(`[live-verse-phase0]\n${metrics.report()}`);
+    } catch (e) {
+      Sentry.captureException(e);
+    }
   }, []);
 
   const start = useCallback(async (noteId: string) => {
@@ -130,6 +221,7 @@ export function RecorderHost() {
       statusRef.current = 'recording';
       await stream.start();
       beginSession(noteId);
+      void startLiveDetection(noteId);
     } catch (e) {
       writerRef.current?.cancel();
       resetCapture();
@@ -140,7 +232,7 @@ export function RecorderHost() {
         message: userFacingError(e, 'Couldn’t start recording.'),
       });
     }
-  }, [beginSession, endSession, resetCapture, setNotice, stream]);
+  }, [beginSession, endSession, resetCapture, setNotice, startLiveDetection, stream]);
 
   const pause = useCallback(() => {
     if (statusRef.current !== 'recording') return;
@@ -175,6 +267,9 @@ export function RecorderHost() {
       Sentry.captureException(e);
     }
 
+    // Before anything can queue the stop-time transcription.
+    await stopLiveDetection();
+
     if (!writer || !owner) {
       endSession();
       return;
@@ -205,7 +300,16 @@ export function RecorderHost() {
       // `stopping`/`saving` with no way back to a usable Record button.
       endSession();
     }
-  }, [currentElapsed, endSession, resetCapture, setNotice, setPending, setStatus, stream]);
+  }, [
+    currentElapsed,
+    endSession,
+    resetCapture,
+    setNotice,
+    setPending,
+    setStatus,
+    stopLiveDetection,
+    stream,
+  ]);
 
   // Publish the controls so any pane — or the mini indicator in the mode bar —
   // can drive the mic without owning it. Registration is ownership-aware in the
@@ -232,6 +336,11 @@ export function RecorderHost() {
   // ends; only the database row is finished asynchronously.
   useEffect(() => {
     return () => {
+      // Abandon live detection whatever else happens — its queue holds a
+      // reference to the native whisper context.
+      const live = liveRef.current;
+      liveRef.current = null;
+      if (live) void live.stop().catch(() => {});
       if (statusRef.current === 'idle') return;
       const writer = writerRef.current;
       const owner = noteIdRef.current;

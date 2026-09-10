@@ -1,4 +1,4 @@
-import { applyHomophones, isCommonWordBook } from './asrHomophones';
+import { applyHomophones, isCommonWordBook, repairVerseSeparator } from './asrHomophones';
 import { formatReference, getBookById, resolveBookId } from './bookNames';
 import type { ParsedReference } from './parseReference';
 
@@ -144,11 +144,22 @@ function digitizeNumbers(text: string): string {
   });
 }
 
-function normalizeSpokenWindow(input: string): string {
+/**
+ * `repaired` reports whether a verse separator had to be put back. The caller
+ * uses it to cap confidence: a repaired citation reads exactly like a spoken
+ * one by the time parsing sees it, and without the flag there is no way left
+ * to tell "she said verse" from "we think she said verse".
+ */
+function normalizeSpokenWindow(input: string): { text: string; repaired: boolean } {
   let text = input.toLowerCase();
   text = text.replace(/[–—]/g, ' to ');
   // Commas survive: "verses 1, 3, and 5" is a list, and stripping them first
-  // would flatten it into an unparseable run of digits.
+  // would flatten it into an unparseable run of digits. One comma is never a
+  // list though — the pause between chapter and verse, "Revelation 7, verse 3
+  // to 4", which otherwise costs the verse and leaves a bare chapter. Dropping
+  // it only in front of "verse" leaves every list comma untouched, since those
+  // fall *after* the word.
+  text = text.replace(/(\d)\s*,\s*(?=verses?\b)/gi, '$1 ');
   text = text.replace(/[;:.]/g, ' ');
   text = text.replace(/\bthru\b/g, ' through');
   text = applyHomophones(text);
@@ -157,8 +168,14 @@ function normalizeSpokenWindow(input: string): string {
     text = text.replace(new RegExp(`\\b${alias}\\b`, 'gi'), canon);
   }
   text = digitizeNumbers(text);
+  // After digitizing, not before: the separator is only recognisable once both
+  // sides are numerals, and "two this nineteen" has to become "2 this 19"
+  // before there is anything to sit between.
+  const beforeRepair = text;
+  text = repairVerseSeparator(text);
+  const repaired = text !== beforeRepair;
   text = text.replace(/\s+/g, ' ').trim();
-  return text;
+  return { text, repaired };
 }
 
 type ParseHit = {
@@ -332,6 +349,33 @@ function tryParseAfterBook(
     }
   }
 
+  // c-bis. "four oh seven" — a spoken leading zero.
+  //
+  // "oh" digitizes to 0, so this arrives as "4 0 7" and the bare-N-M rule
+  // below reads it as verse 0, which no book has: the citation then collapses
+  // to a bare chapter. A standalone 0 between two numbers is always a spoken
+  // leading zero, never a chapter or verse of its own.
+  //
+  // Except when the three run together as one number — "Psalm one oh one" is
+  // chapter 101, not 1:01 — so the joined reading wins whenever the book is
+  // actually long enough to have that chapter.
+  m = s.match(/^(\d+)\s+0\s+(\d+)/);
+  if (m) {
+    const joined = Number(`${m[1]}0${m[2]}`);
+    const meta = getBookById(bookId);
+    if (meta && joined <= meta.chapterCount) {
+      return { bookId, chapter: joined, verseStart: 1, confidence: 'low', raw, index };
+    }
+    return {
+      bookId,
+      chapter: Number(m[1]),
+      verseStart: Number(m[2]),
+      confidence: 'medium',
+      raw,
+      index,
+    };
+  }
+
   // d. bare N M
   m = s.match(/^(\d+)\s+(\d+)/);
   if (m) {
@@ -368,7 +412,7 @@ const BOOK_SCAN =
  * Parse a spoken-form scripture reference from a short transcript window.
  */
 export function parseSpokenReference(input: string): SpokenReference | null {
-  const normalized = normalizeSpokenWindow(input);
+  const { text: normalized, repaired } = normalizeSpokenWindow(input);
   if (!normalized) return null;
 
   BOOK_SCAN.lastIndex = 0;
@@ -407,6 +451,13 @@ export function parseSpokenReference(input: string): SpokenReference | null {
     ? formatReference(best.bookId, best.chapter, best.verseStart, best.verseEnd)
     : formatReference(best.bookId, best.chapter, 1).replace(/:1$/, '');
 
+  // The verse itself is trusted enough to name in the label — the repair only
+  // happens between two numbers, and the result still has to clear `bible.db`
+  // bounds. What it is not is a citation the speaker demonstrably made, so it
+  // stops at medium: offered as a chip, never written into the note unasked.
+  // Promote to `high` only once a gate run shows the repair earning it.
+  const confidence = repaired && best.confidence === 'high' ? 'medium' : best.confidence;
+
   return {
     bookId: best.bookId,
     chapter: best.chapter,
@@ -415,7 +466,7 @@ export function parseSpokenReference(input: string): SpokenReference | null {
     verses: best.verses,
     raw: input.trim(),
     label,
-    confidence: best.confidence,
+    confidence,
     source: 'spoken-citation',
   };
 }

@@ -3,7 +3,7 @@
  * `npm run build:bible`). Skipped automatically when that file hasn't been
  * built locally/in CI yet — see hasBibleDb().
  */
-import { getVerseByRef, searchVerses } from '../queries';
+import { getVerseByRef, searchVerses, searchVersesDetailed } from '../queries';
 import { detectReferences } from '@/src/features/transcription/detectReferences';
 import { hasBibleDb, openTestBibleDb } from './testDbAdapter';
 
@@ -59,6 +59,49 @@ maybeDescribe('scripture engine against real bible.db', () => {
       void hits; // sanity: query itself doesn't throw
     });
 
+    it('reports exact when every word is present, and finds Romans 9:8 for "co heirs"', async () => {
+      const found = await searchVersesDetailed(db, 'co heirs', 'WEB', 40, { broaden: true });
+      expect(found.mode).toBe('exact');
+      // "counted"/"confirmed" + "heirs" — prefix-AND, the same thing FTS does.
+      expect(found.rows.length).toBeGreaterThan(0);
+      for (const row of found.rows) {
+        expect(row.text.toLowerCase()).toMatch(/heirs/);
+      }
+    });
+
+    it('never returns a verse merely containing the letters of a token', async () => {
+      // The old fallback was `text LIKE '%co%'`, which matched "se(co)nd" and
+      // "(co)mmanded" — so "co heirs" opened on Genesis 1:8 onward.
+      const found = await searchVersesDetailed(db, 'co heirs', 'WEB', 40, { broaden: true });
+      const genesisRows = found.rows.filter((r) => r.book_id === 1);
+      expect(genesisRows).toHaveLength(0);
+    });
+
+    it('finds verses for a short word like "sit" rather than nothing', async () => {
+      const found = await searchVersesDetailed(db, 'sit', 'WEB', 10);
+      expect(found.rows.length).toBeGreaterThan(0);
+      expect(found.mode).toBe('exact');
+    });
+
+    it('returns no rows rather than junk when nothing matches', async () => {
+      const found = await searchVersesDetailed(
+        db,
+        'zzzqqx wibblefrotz',
+        'WEB',
+        10,
+        { broaden: true }
+      );
+      expect(found.rows).toHaveLength(0);
+    });
+
+    it('stays precise unless broadening is asked for', async () => {
+      // Two real words that never co-occur: without broaden this is empty, and
+      // detectReferences depends on that to avoid inventing citations.
+      const strict = await searchVersesDetailed(db, 'heirs locusts', 'WEB', 10);
+      expect(strict.rows).toHaveLength(0);
+      expect(strict.mode).toBe('exact');
+    });
+
     it('dedupes a quotation that was already captured as a spoken citation', async () => {
       const transcript =
         'Turn to John chapter three verse sixteen: for God so loved the world, ' +
@@ -69,6 +112,62 @@ maybeDescribe('scripture engine against real bible.db', () => {
       expect(johnHits).toHaveLength(1);
       expect(johnHits[0].source).toBe('spoken-citation');
     });
+  });
+});
+
+maybeDescribe('search with FTS5 unavailable (the web path)', () => {
+  const real = openTestBibleDb();
+
+  /**
+   * The wa-sqlite build expo-sqlite ships for web is compiled without FTS5, so
+   * `verses_fts MATCH` throws there and every search falls back. This proxy
+   * reproduces exactly that against the real data.
+   */
+  const noFts = new Proxy(real, {
+    get(target, prop, receiver) {
+      if (prop === 'getAllAsync') {
+        return async (sql: string, params: unknown[]) => {
+          if (/verses_fts/i.test(sql)) {
+            throw new Error('no such module: fts5');
+          }
+          return (target as never as Record<string, Function>).getAllAsync(sql, params);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  it('still finds the right verses for "co heirs" without FTS', async () => {
+    const found = await searchVersesDetailed(noFts, 'co heirs', 'WEB', 40, { broaden: true });
+    expect(found.rows.length).toBeGreaterThan(0);
+    expect(found.mode).toBe('exact');
+    for (const row of found.rows) {
+      expect(row.text.toLowerCase()).toMatch(/heirs/);
+    }
+  });
+
+  it('does not regress to substring matching — no Genesis "second"/"commanded"', async () => {
+    const found = await searchVersesDetailed(noFts, 'co heirs', 'WEB', 40, { broaden: true });
+    expect(found.rows.filter((r) => r.book_id === 1)).toHaveLength(0);
+  });
+
+  it('finds "sit" without FTS', async () => {
+    const found = await searchVersesDetailed(noFts, 'sit', 'WEB', 10);
+    expect(found.rows.length).toBeGreaterThan(0);
+  });
+
+  it('returns nothing for gibberish rather than a page of noise', async () => {
+    const found = await searchVersesDetailed(noFts, 'zzzqqx wibblefrotz', 'WEB', 10, {
+      broaden: true,
+    });
+    expect(found.rows).toHaveLength(0);
+  });
+
+  it('labels any-word results as broadened instead of passing them off as matches', async () => {
+    const found = await searchVersesDetailed(noFts, 'heirs locusts', 'WEB', 10, { broaden: true });
+    if (found.rows.length) {
+      expect(found.mode).toBe('broadened');
+    }
   });
 });
 

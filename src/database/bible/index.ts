@@ -17,7 +17,3 @@ export async function getBibleDb(): Promise<SQLite.SQLiteDatabase> {
   if (bibleDb) return bibleDb;
   return readyPromise;
 }
-
-export function getBibleDbSync(): SQLite.SQLiteDatabase | null {
-  return bibleDb;
-}

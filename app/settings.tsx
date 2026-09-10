@@ -251,6 +251,10 @@ export default function SettingsScreen() {
   const preference = useSettingsStore((s) => s.themePreference);
   const setThemePreference = useSettingsStore((s) => s.setThemePreference);
   const whisperModel = useSettingsStore((s) => s.whisperModel);
+  const liveVerseDetection = useSettingsStore((s) => s.liveVerseDetection);
+  const setLiveVerseDetection = useSettingsStore((s) => s.setLiveVerseDetection);
+  const liveWhisperModel = useSettingsStore((s) => s.liveWhisperModel);
+  const setLiveWhisperModel = useSettingsStore((s) => s.setLiveWhisperModel);
   const setWhisperModel = useSettingsStore((s) => s.setWhisperModel);
   const translation = useBibleStore((s) => s.translation);
   const redLetterEnabled = useReaderPrefsStore((s) => s.redLetterEnabled);
@@ -474,6 +478,46 @@ export default function SettingsScreen() {
               />
             );
           })}
+        </Section>
+
+        <Section label="Live Scripture Detection">
+          <Row
+            title="Detect verses while recording (Beta)"
+            description="Find spoken references during the sermon instead of after it. Uses more battery."
+            active={liveVerseDetection}
+            onPress={() => setLiveVerseDetection(!liveVerseDetection)}
+            last={!liveVerseDetection}
+          />
+          {liveVerseDetection
+            ? WHISPER_MODELS.map((m, i) => {
+                const downloaded = !!modelState[m.id];
+                const busy = modelBusy === m.id;
+                const selected = liveWhisperModel === m.id;
+                const meta = busy
+                  ? modelProgress
+                  : downloaded
+                    ? `${modelState[m.id]} · live while recording`
+                    : `${m.blurb} · download to use live`;
+                return (
+                  <ManagedRow
+                    key={`live-${m.id}`}
+                    title={`Live: ${m.label}`}
+                    meta={meta}
+                    active={selected}
+                    action={busy ? null : downloaded ? 'remove' : 'download'}
+                    onAction={
+                      busy
+                        ? undefined
+                        : downloaded
+                          ? () => removeModel(m.id)
+                          : () => void downloadModel(m.id)
+                    }
+                    onPress={downloaded ? () => setLiveWhisperModel(m.id) : undefined}
+                    last={i === WHISPER_MODELS.length - 1}
+                  />
+                );
+              })
+            : null}
         </Section>
 
         <Section label="About">

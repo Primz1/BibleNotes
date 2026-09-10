@@ -12,8 +12,15 @@ import { create } from 'zustand';
  * store instead of owning it.
  */
 
-/** Bars in the live waveform. Enough to read rhythm, few enough to stay cheap. */
-export const WAVEFORM_BARS = 44;
+/**
+ * Bars in the live waveform.
+ *
+ * 88 hairline bars rather than 44 chunky ones, per the recorder redesign. At
+ * one push every 55 ms this widens the visible history from about 2.4 to 4.8
+ * seconds, which is nearer a spoken phrase — and the per-push cost is still
+ * copying 88 numbers a few times a second.
+ */
+export const WAVEFORM_BARS = 88;
 
 /** Minimum gap between level pushes, so a fast buffer callback can't thrash React. */
 export const LEVEL_INTERVAL_MS = 55;
@@ -135,11 +142,6 @@ export const useRecorderStore = create<RecorderState>((set) => ({
 
   setPending: (pending) => set({ pending }),
 }));
-
-/** True while audio is being captured for this note — paused counts as active. */
-export function isRecordingForNote(state: RecorderState, noteId: string): boolean {
-  return state.status !== 'idle' && state.noteId === noteId;
-}
 
 export function formatClock(ms: number): string {
   const total = Math.floor(Math.max(0, ms) / 1000);

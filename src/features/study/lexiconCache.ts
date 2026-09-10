@@ -63,9 +63,3 @@ export function loadLexicon(): Promise<LexiconIndex> {
 export function warmLexicon(): void {
   void loadLexicon();
 }
-
-/** Test seam. */
-export function __resetLexiconCache(): void {
-  cached = null;
-  inFlight = null;
-}

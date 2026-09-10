@@ -100,17 +100,6 @@ function dedupeKey(
   return `${bookId}:${chapter}:${verseStart}:${verseEnd ?? ''}`;
 }
 
-export async function listNoteReferences(
-  db: SQLiteDatabase,
-  noteId: string
-): Promise<NoteReference[]> {
-  const rows = await db.getAllAsync<NoteReferenceRow>(
-    `SELECT * FROM note_references WHERE note_id = ? ORDER BY book_id, chapter, verse_start`,
-    [noteId]
-  );
-  return rows.map(mapRef);
-}
-
 export async function insertNoteReference(
   db: SQLiteDatabase,
   input: {
@@ -142,23 +131,6 @@ export async function insertNoteReference(
     [id]
   );
   return mapRef(row!);
-}
-
-export async function noteHasReference(
-  db: SQLiteDatabase,
-  noteId: string,
-  bookId: number,
-  chapter: number,
-  verseStart: number,
-  verseEnd?: number | null
-): Promise<boolean> {
-  const row = await db.getFirstAsync<{ id: string }>(
-    `SELECT id FROM note_references
-     WHERE note_id = ? AND book_id = ? AND chapter = ? AND verse_start = ?
-       AND ((verse_end IS NULL AND ? IS NULL) OR verse_end = ?)`,
-    [noteId, bookId, chapter, verseStart, verseEnd ?? null, verseEnd ?? null]
-  );
-  return !!row;
 }
 
 /**

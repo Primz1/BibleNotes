@@ -75,7 +75,8 @@
     "review": "node scripts/review-summaries.mjs",
     "build:interlinear": "node scripts/build-interlinear.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
-    "playwright-cli": "playwright-cli"
+    "playwright-cli": "playwright-cli",
+    "web:preview": "node dev/serve-preview.mjs"
   },
   "private": true,
   "jest": {

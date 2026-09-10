@@ -7,23 +7,32 @@ import {
   View,
 } from 'react-native';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { Search as SearchIcon, X } from 'lucide-react-native';
+import { NotebookPen, Search as SearchIcon, X } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Sentry from '@sentry/react-native';
 
+import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { EmptyState } from '@/src/components/EmptyState';
 import { NotesListSkeleton, VerseListSkeleton } from '@/src/components/Skeleton';
 import { userFacingError } from '@/src/utils/userFacingError';
 import { getAppDb } from '@/src/database';
 import { searchAll, type NoteSearchHit, type TagSearchHit } from '@/src/database/app/search';
 import { getBibleDb } from '@/src/database/bible';
-import { getVerses, searchVerses, type VerseRow } from '@/src/database/bible/queries';
+import {
+  getVerses,
+  searchVersesDetailed,
+  type VerseRow,
+  type VerseSearchMode,
+} from '@/src/database/bible/queries';
 import { useBibleStore } from '@/src/features/bible/store';
 import { useReaderJumpStore } from '@/src/features/bible/readerJumpStore';
 import { useNotesStore } from '@/src/features/notes/store';
 import { StudyPanel } from '@/src/features/study/StudyPanel';
 import { useStudyLaunchStore } from '@/src/features/study/studyLaunchStore';
+import { sendVersesToNote } from '@/src/features/study/sendVersesToNote';
+import { undoBasketInsert, type InsertResult } from '@/src/features/study/insertBasket';
+import { UndoToast } from '@/src/features/study/UndoToast';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
 import { formatReference, suggestBooks } from '@/src/utils/bookNames';
@@ -34,6 +43,7 @@ type SearchMode = 'notes' | 'bible' | 'study';
 
 type Row =
   | { kind: 'header'; id: string; label: string }
+  | { kind: 'note-line'; id: string; text: string }
   | { kind: 'ref'; id: string; label: string; bookId: number; chapter: number; verseStart: number }
   | { kind: 'book'; id: string; bookId: number; name: string; abbreviation: string }
   | ({ kind: 'note' } & NoteSearchHit)
@@ -62,9 +72,18 @@ export default function SearchScreen() {
   const [tags, setTags] = useState<TagSearchHit[]>([]);
   const [verses, setVerses] = useState<VerseRow[]>([]);
   const [refVerses, setRefVerses] = useState<VerseRow[]>([]);
+  /** Whether `verses` matched every word typed, or only some of them. */
+  const [verseMode, setVerseMode] = useState<VerseSearchMode>('exact');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [verseSheet, setVerseSheet] = useState<{
+    bookId: number;
+    chapter: number;
+    verse: number;
+    label: string;
+  } | null>(null);
+  const [undo, setUndo] = useState<InsertResult | null>(null);
 
   useEffect(() => {
     if (useStudyLaunchStore.getState().consumeOpenSearchStudy()) {
@@ -139,15 +158,19 @@ export default function SearchScreen() {
         return;
       }
 
-      // Bible mode — skip verse FTS when the query is clearly a book abbreviation.
-      const verseHits =
-        parsedRef || bookHits.length > 0
-          ? []
-          : await searchVerses(bible, query, translation, 40);
+      // Only an explicit reference ("John 3:16") suppresses the text search —
+      // that jump is unambiguous and `refVerses` already answers it. A fuzzy
+      // book *suggestion* must not: "sit" scores Esther on its consonant
+      // skeleton ("st" vs "esth"), and skipping the search on that basis hid
+      // every verse containing the word "sit".
+      const found = parsedRef
+        ? { rows: [] as VerseRow[], mode: 'exact' as const }
+        : await searchVersesDetailed(bible, query, translation, 40, { broaden: true });
       if (!cancelled) {
         setNotes([]);
         setTags([]);
-        setVerses(verseHits);
+        setVerses(found.rows);
+        setVerseMode(found.mode);
       }
       } catch (e) {
         if (__DEV__) console.error(e);
@@ -167,7 +190,7 @@ export default function SearchScreen() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, translation, parsedRef, mode, bookHits.length, retryTick]);
+  }, [query, translation, parsedRef, mode, retryTick]);
 
   const empty =
     mode !== 'study' &&
@@ -214,10 +237,30 @@ export default function SearchScreen() {
           ]
         : []),
       ...refVerses.map((v) => ({ kind: 'verse' as const, listId: `ref-${v.id}`, ...v })),
-      ...(verses.length ? [{ kind: 'header' as const, id: 'h-verses', label: 'SCRIPTURE' }] : []),
+      ...(verses.length
+        ? [
+            {
+              kind: 'header' as const,
+              id: 'h-verses',
+              label: verseMode === 'broadened' ? 'SCRIPTURE — PARTIAL MATCHES' : 'SCRIPTURE',
+            },
+          ]
+        : []),
+      // Say it plainly when the words were not all found together. Presenting
+      // any-word hits as if they were the answer is what made search look like
+      // it was making things up.
+      ...(verses.length && verseMode === 'broadened'
+        ? [
+            {
+              kind: 'note-line' as const,
+              id: 'verses-broadened',
+              text: `No verse contains all of “${query.trim()}”. These contain some of those words.`,
+            },
+          ]
+        : []),
       ...verses.map((v) => ({ kind: 'verse' as const, listId: `v-${v.id}`, ...v })),
     ];
-  }, [mode, notes, tags, verses, refVerses, parsedRef, bookHits]);
+  }, [mode, notes, tags, verses, verseMode, refVerses, parsedRef, bookHits, query]);
 
   const goToPassage = useCallback(
     (bookId: number, chapter: number, verse?: number) => {
@@ -230,12 +273,37 @@ export default function SearchScreen() {
     [setPassage, router]
   );
 
+  const sendVerseToNote = useCallback(async (bookId: number, chapter: number, verse: number, label: string) => {
+    try {
+      const result = await sendVersesToNote([{ bookId, chapter, verse }], label);
+      if (result) setUndo(result);
+    } catch (e) {
+      Sentry.captureException(e);
+    }
+  }, []);
+
+  const openVerseActions = useCallback((bookId: number, chapter: number, verse: number) => {
+    setVerseSheet({
+      bookId,
+      chapter,
+      verse,
+      label: formatReference(bookId, chapter, verse),
+    });
+  }, []);
+
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<Row>) => {
       if (item.kind === 'header') {
         return (
           <Text style={[styles.group, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
             {item.label}
+          </Text>
+        );
+      }
+      if (item.kind === 'note-line') {
+        return (
+          <Text style={[styles.noteLine, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
+            {item.text}
           </Text>
         );
       }
@@ -281,25 +349,47 @@ export default function SearchScreen() {
         );
       }
       if (item.kind === 'verse') {
+        const label = formatReference(item.book_id, item.chapter, item.verse);
         return (
-          <Pressable
-            onPress={() => goToPassage(item.book_id, item.chapter, item.verse)}
-            style={[styles.row, { borderBottomColor: colors.line }]}>
-            <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>
-              {formatReference(item.book_id, item.chapter, item.verse)}
-            </Text>
-            <Text
-              numberOfLines={2}
-              style={{
-                marginTop: 4,
-                color: colors.inkMuted,
-                fontFamily: fonts.reading,
-                fontSize: scaled(15),
-                lineHeight: scaled(22),
-              }}>
-              {item.text}
-            </Text>
-          </Pressable>
+          <View style={[styles.verseRow, { borderBottomColor: colors.line }]}>
+            <Pressable
+              onPress={() => goToPassage(item.book_id, item.chapter, item.verse)}
+              onLongPress={() => openVerseActions(item.book_id, item.chapter, item.verse)}
+              delayLongPress={280}
+              style={styles.verseBody}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityHint="Opens in the Bible reader. Long-press for more actions.">
+              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{label}</Text>
+              <Text
+                numberOfLines={2}
+                style={{
+                  marginTop: 4,
+                  color: colors.inkMuted,
+                  fontFamily: fonts.reading,
+                  fontSize: scaled(15),
+                  lineHeight: scaled(22),
+                }}>
+                {item.text}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() =>
+                void sendVerseToNote(item.book_id, item.chapter, item.verse, label)
+              }
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Send ${label} to note`}
+              style={({ pressed }) => [
+                styles.sendBtn,
+                {
+                  backgroundColor: colors.accentTint,
+                  opacity: pressed ? 0.6 : 1,
+                },
+              ]}>
+              <NotebookPen size={16} color={colors.accent} strokeWidth={2} />
+            </Pressable>
+          </View>
         );
       }
       return (
@@ -331,7 +421,7 @@ export default function SearchScreen() {
         </Pressable>
       );
     },
-    [colors, goToPassage, router, setFilterTag]
+    [colors, goToPassage, openVerseActions, router, sendVerseToNote, setFilterTag]
   );
 
   return (
@@ -451,6 +541,43 @@ export default function SearchScreen() {
           )}
         </>
       )}
+
+      <ActionSheet
+        visible={verseSheet !== null}
+        onClose={() => setVerseSheet(null)}
+        title={verseSheet?.label}
+        actions={
+          verseSheet
+            ? ([
+                {
+                  label: 'Open in reader',
+                  onPress: () =>
+                    goToPassage(verseSheet.bookId, verseSheet.chapter, verseSheet.verse),
+                },
+                {
+                  label: 'Send to note',
+                  onPress: () =>
+                    void sendVerseToNote(
+                      verseSheet.bookId,
+                      verseSheet.chapter,
+                      verseSheet.verse,
+                      verseSheet.label
+                    ),
+                },
+              ] satisfies ActionSheetItem[])
+            : []
+        }
+      />
+
+      <UndoToast
+        visible={undo !== null}
+        message={undo ? `Saved to ${undo.noteTitle}` : ''}
+        onUndo={() => {
+          if (undo) void undoBasketInsert(undo);
+          setUndo(null);
+        }}
+        onDismiss={() => setUndo(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -509,6 +636,11 @@ const styles = StyleSheet.create({
     marginTop: space[4],
     marginBottom: space[2],
   },
+  noteLine: {
+    fontSize: 13,
+    lineHeight: 19,
+    marginBottom: space[3],
+  },
   jump: {
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -517,5 +649,22 @@ const styles = StyleSheet.create({
   row: {
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  verseRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[2],
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  verseBody: {
+    flex: 1,
+    paddingVertical: 12,
+  },
+  sendBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.button,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

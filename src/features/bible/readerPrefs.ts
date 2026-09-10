@@ -169,8 +169,3 @@ export const useReaderPrefsStore = create<ReaderPrefsState>((set) => ({
 }));
 
 /** Test seam: flush any queued write immediately. */
-export function flushReaderPrefsForTest(): void {
-  if (!persistTimer) return;
-  clearTimeout(persistTimer);
-  persistTimer = null;
-}

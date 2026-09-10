@@ -43,6 +43,12 @@ const PAIRS = [
   ['redletter', 'bg'],
   ['redletter', 'surface'],
   ['redletter', 'accentTint'],
+  // Label on a filled accent button — the recorder's "Stop & save" and
+  // "Start recording". This is the one direction the list used to miss: every
+  // other pair puts ink on paper, and a filled control inverts that. Dark mode
+  // is the tight one (dark label on a light salmon accent), so a future tweak
+  // to `accent` that looks harmless on light ground gets caught here.
+  ['surface', 'accent'],
 ];
 
 const THRESHOLD = 4.5;

@@ -141,14 +141,74 @@ export async function getVerseByRef(
   );
 }
 
-export async function searchVerses(
+/**
+ * How a result set was arrived at.
+ *
+ * `exact` — every word you typed appears in each verse.
+ * `broadened` — nothing matched all your words, so this is verses containing
+ *   *any* of them. Callers must say so; unlabelled broadened results read as
+ *   the engine inventing matches.
+ */
+export type VerseSearchMode = 'exact' | 'broadened';
+
+export type VerseSearchResult = { rows: VerseRow[]; mode: VerseSearchMode };
+
+/** LIKE pattern matching a word *starting* with `token` — FTS `"token"*` by hand. */
+function wordPrefixPattern(token: string): string {
+  const escaped = token.replace(/([\\%_])/g, '\\$1');
+  return `% ${escaped}%`;
+}
+
+/**
+ * Word-prefix AND across tokens, without FTS.
+ *
+ * Needed because the wa-sqlite build expo-sqlite ships for web is compiled
+ * without FTS5, so `verses_fts MATCH` throws there and the whole index is
+ * unavailable. Matching on a leading space is what keeps this honest: the old
+ * fallback used `text LIKE '%co%'`, which matched "se(co)nd", "(co)mmanded"
+ * and "(co)mparable", so a search for "co heirs" returned Genesis 1 onward.
+ *
+ * Leading `%` means no index is usable either way, so this is a scan — fine as
+ * a fallback, never the primary path.
+ */
+async function searchVersesByWordPrefix(
+  db: SQLiteDatabase,
+  tokens: string[],
+  translation: string,
+  limit: number,
+  combine: 'AND' | 'OR'
+): Promise<VerseRow[]> {
+  const clause = tokens
+    .map(() => `(' ' || lower(text)) LIKE ? ESCAPE '\\'`)
+    .join(` ${combine} `);
+  return db.getAllAsync<VerseRow>(
+    `SELECT * FROM verses
+     WHERE translation = ? AND (${clause})
+     ORDER BY book_id, chapter, verse
+     LIMIT ?`,
+    [translation, ...tokens.map(wordPrefixPattern), limit]
+  );
+}
+
+/**
+ * Search verse text, reporting whether the hits actually matched everything
+ * that was typed.
+ *
+ * Order of attack: FTS all-words → (if FTS is unavailable) LIKE all-words →
+ * optionally broaden to any-word. A successful FTS query that returns nothing
+ * is a real "no results" — broadening past it is opt-in, because silently
+ * loosening the query is what makes search look like it is guessing.
+ */
+export async function searchVersesDetailed(
   db: SQLiteDatabase,
   query: string,
   translation = 'WEB',
-  limit = 30
-): Promise<VerseRow[]> {
+  limit = 30,
+  opts: { broaden?: boolean } = {}
+): Promise<VerseSearchResult> {
   const q = normalizeSearchText(query);
-  if (!q) return [];
+  const tokens = tokenizeSearch(q);
+  if (!q || !tokens.length) return { rows: [], mode: 'exact' };
 
   const runFts = async (match: string) =>
     db.getAllAsync<VerseRow>(
@@ -161,43 +221,56 @@ export async function searchVerses(
       [match, translation, limit]
     );
 
+  let ftsAvailable = true;
   const andQ = buildFtsAndQuery(q);
   if (andQ) {
     try {
       const hits = await runFts(andQ);
-      if (hits.length) return hits;
-    } catch {
-      // fall through
+      if (hits.length) return { rows: hits, mode: 'exact' };
+    } catch (e) {
+      // Not "no matches" — the index itself is missing. Swallowing this
+      // quietly is how a dead search engine came to look like bad ranking.
+      ftsAvailable = false;
+      if (__DEV__) {
+        console.warn('[searchVerses] FTS unavailable, falling back to scan:', e);
+      }
     }
   }
 
-  const orQ = buildFtsOrQuery(q);
-  if (orQ && orQ !== andQ) {
-    try {
-      const hits = await runFts(orQ);
-      if (hits.length) return hits;
-    } catch {
-      // fall through
-    }
+  if (!ftsAvailable) {
+    const hits = await searchVersesByWordPrefix(db, tokens, translation, limit, 'AND');
+    if (hits.length) return { rows: hits, mode: 'exact' };
   }
 
-  const tokens = tokenizeSearch(q);
-  if (!tokens.length) return [];
-  const where = tokens.map(() => `text LIKE ?`).join(' OR ');
-  const params: (string | number)[] = [translation, ...tokens.map((t) => `%${t}%`), limit];
-  return db.getAllAsync<VerseRow>(
-    `SELECT * FROM verses
-     WHERE translation = ? AND (${where})
-     LIMIT ?`,
-    params
-  );
+  if (!opts.broaden || tokens.length < 2) return { rows: [], mode: 'exact' };
+
+  if (ftsAvailable) {
+    const orQ = buildFtsOrQuery(q);
+    if (orQ && orQ !== andQ) {
+      try {
+        const hits = await runFts(orQ);
+        if (hits.length) return { rows: hits, mode: 'broadened' };
+      } catch {
+        // already reported above
+      }
+    }
+    return { rows: [], mode: 'exact' };
+  }
+
+  const hits = await searchVersesByWordPrefix(db, tokens, translation, limit, 'OR');
+  return hits.length ? { rows: hits, mode: 'broadened' } : { rows: [], mode: 'exact' };
 }
 
-export async function listTranslations(db: SQLiteDatabase): Promise<string[]> {
-  const rows = await db.getAllAsync<{ translation: string }>(
-    `SELECT DISTINCT translation FROM verses ORDER BY translation`
-  );
-  return rows.map((r) => r.translation);
+/** Rows only. Precise by default — see `searchVersesDetailed` for broadening. */
+export async function searchVerses(
+  db: SQLiteDatabase,
+  query: string,
+  translation = 'WEB',
+  limit = 30,
+  opts: { broaden?: boolean } = {}
+): Promise<VerseRow[]> {
+  const { rows } = await searchVersesDetailed(db, query, translation, limit, opts);
+  return rows;
 }
 
 export async function getStrongs(

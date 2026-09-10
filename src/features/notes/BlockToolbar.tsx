@@ -1,22 +1,6 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import {
-  Bookmark,
-  CheckSquare,
-  ChevronLeft,
-  List,
-  Redo2,
-  Underline,
-  Undo2,
-} from 'lucide-react-native';
-import Animated, {
-  Easing,
-  Extrapolation,
-  interpolate,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
+import { useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Bookmark, CheckSquare, Redo2, Underline, Undo2 } from 'lucide-react-native';
 
 import type { Block, BulletListStyle, HeadingLevel } from '@/src/types/blocks';
 import { useTheme } from '@/src/theme/ThemeProvider';
@@ -53,10 +37,22 @@ type Props = {
   blocks?: Block[];
 };
 
-const SLIDE_MS = 240;
-const SLIDE_PX = 28;
-const slideEasing = Easing.out(Easing.cubic);
+/** Comfortably past the 48dp Android minimum, since these sit under the thumb. */
+const HIT = 48;
 
+/**
+ * Formatting rail.
+ *
+ * Everything is on one horizontally scrollable row, and everything is
+ * *visible*. The previous version fitted seven buttons on screen by hiding
+ * heading sizes and list styles behind a long-press on H and on the bullet
+ * icon — eight options with no affordance whatsoever pointing at them. Nobody
+ * finds those. A rail that scrolls is the ordinary phone-keyboard-toolbar
+ * pattern and costs a swipe instead of a secret.
+ *
+ * Groups are separated by hairlines rather than boxes or fills, so the row
+ * still reads as one continuous strip of ink.
+ */
 export function BlockToolbar({
   onInsert,
   onUndo,
@@ -66,299 +62,184 @@ export function BlockToolbar({
 }: Props) {
   const { colors } = useTheme();
   const iconColor = colors.inkMuted;
-  // One submenu layer hosts either row — a third animated layer would just be
-  // more state saying the same thing.
-  const [subMenu, setSubMenu] = useState<null | 'list' | 'heading'>(null);
+
+  /**
+   * Sticky across heading picks: choose the rule, then tap a size. Kept local
+   * because it's a toolbar preference, not document state — the underline
+   * itself lands on the block through `onInsert`.
+   */
   const [headingUnderline, setHeadingUnderline] = useState(false);
-  const bulletLongPressRef = useRef(false);
-  const headingLongPressRef = useRef(false);
-  const progress = useSharedValue(0);
-  const subOpen = subMenu !== null;
-
-  const openSubMenu = (which: 'list' | 'heading') => {
-    setSubMenu(which);
-    progress.value = withTiming(1, { duration: SLIDE_MS, easing: slideEasing });
-  };
-
-  const closeSubMenu = () => {
-    progress.value = withTiming(0, { duration: SLIDE_MS, easing: slideEasing });
-    setSubMenu(null);
-  };
-
-  const pickListStyle = (style: BulletListStyle) => {
-    onInsert('bullet', { listStyle: style });
-    closeSubMenu();
-  };
-
-  const pickHeading = (level: HeadingLevel) => {
-    onInsert('heading', { headingLevel: level, underline: headingUnderline });
-    closeSubMenu();
-  };
-
-  const mainRowStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 1], [1, 0], Extrapolation.CLAMP),
-    transform: [
-      {
-        translateX: interpolate(progress.value, [0, 1], [0, -SLIDE_PX], Extrapolation.CLAMP),
-      },
-    ],
-  }));
-
-  const listRowStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 1], [0, 1], Extrapolation.CLAMP),
-    transform: [
-      {
-        translateX: interpolate(progress.value, [0, 1], [SLIDE_PX, 0], Extrapolation.CLAMP),
-      },
-    ],
-  }));
-
-  const formatItems: { key: BlockInsertType; node: ReactNode; label: string }[] = [
-    {
-      key: 'heading',
-      label: 'Heading',
-      node: (
-        <Text style={{ color: iconColor, fontFamily: fonts.uiSemiBold, fontSize: 16 }}>H</Text>
-      ),
-    },
-    { key: 'bullet', label: 'Bullet list', node: <List size={18} color={iconColor} strokeWidth={1.75} /> },
-    {
-      key: 'checklist',
-      label: 'Checklist',
-      node: <CheckSquare size={18} color={iconColor} strokeWidth={1.75} />,
-    },
-    {
-      key: 'quote',
-      label: 'Quote',
-      node: (
-        <Text style={{ color: iconColor, fontFamily: fonts.reading, fontSize: 20 }}>&ldquo;</Text>
-      ),
-    },
-    {
-      key: 'verseMark',
-      label: 'Make verse',
-      node: <Bookmark size={18} color={iconColor} strokeWidth={1.75} />,
-    },
-  ];
 
   return (
-    <View
-      style={[styles.bar, { borderTopColor: colors.line, backgroundColor: colors.surface }]}
-      accessibilityActions={[{ name: 'escape', label: 'Back to format tools' }]}
-      onAccessibilityAction={(e) => {
-        if (e.nativeEvent.actionName === 'escape' && subOpen) closeSubMenu();
-      }}>
-      <View style={styles.viewport}>
-        <Animated.View
-          style={[styles.row, styles.rowLayer, mainRowStyle]}
-          pointerEvents={subOpen ? 'none' : 'box-none'}>
-          {formatItems.map((item) => {
-            if (item.key === 'bullet') {
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => {
-                    if (bulletLongPressRef.current) {
-                      bulletLongPressRef.current = false;
-                      return;
-                    }
-                    onInsert('bullet', { listStyle: 'disc' });
-                  }}
-                  onLongPress={() => {
-                    bulletLongPressRef.current = true;
-                    openSubMenu('list');
-                  }}
-                  delayLongPress={280}
-                  hitSlop={8}
-                  style={styles.btn}
-                  accessibilityLabel="Format as bullet list. Long-press for list styles.">
-                  {item.node}
-                </Pressable>
-              );
-            }
-            if (item.key === 'heading') {
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => {
-                    if (headingLongPressRef.current) {
-                      headingLongPressRef.current = false;
-                      return;
-                    }
-                    onInsert('heading');
-                  }}
-                  onLongPress={() => {
-                    headingLongPressRef.current = true;
-                    openSubMenu('heading');
-                  }}
-                  delayLongPress={280}
-                  hitSlop={8}
-                  style={styles.btn}
-                  accessibilityLabel="Format as heading. Long-press for sizes and underline.">
-                  {item.node}
-                </Pressable>
-              );
-            }
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => onInsert(item.key)}
-                hitSlop={8}
-                style={styles.btn}
-                accessibilityLabel={`Format as ${item.label}`}>
-                {item.node}
-              </Pressable>
-            );
-          })}
-          <Pressable
-            onPress={() => onUndo?.()}
-            disabled={!canUndo || !onUndo}
-            hitSlop={8}
-            style={styles.btn}
-            accessibilityLabel="Undo"
-            accessibilityState={{ disabled: !canUndo || !onUndo }}>
-            <Undo2
-              size={18}
-              color={canUndo && onUndo ? iconColor : colors.inkFaint}
-              strokeWidth={1.75}
-            />
-          </Pressable>
-          <Pressable
-            onPress={() => onRedo?.()}
-            disabled={!canRedo || !onRedo}
-            hitSlop={8}
-            style={styles.btn}
-            accessibilityLabel="Redo"
-            accessibilityState={{ disabled: !canRedo || !onRedo }}>
-            <Redo2
-              size={18}
-              color={canRedo && onRedo ? iconColor : colors.inkFaint}
-              strokeWidth={1.75}
-            />
-          </Pressable>
-        </Animated.View>
+    <View style={[styles.bar, { borderTopColor: colors.line, backgroundColor: colors.surface }]}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="always"
+        contentContainerStyle={styles.rail}>
+        {HEADING_LEVELS.map((h) => (
+          <Btn
+            key={h.level}
+            label={`${h.label}${headingUnderline ? ', underlined' : ''}`}
+            onPress={() => onInsert('heading', { headingLevel: h.level, underline: headingUnderline })}>
+            <Text
+              style={{
+                color: iconColor,
+                fontFamily: fonts.uiSemiBold,
+                // Sizes hint at the result without changing the row height.
+                fontSize: h.level === 1 ? 17 : h.level === 2 ? 15 : 13,
+                textDecorationLine: headingUnderline ? 'underline' : 'none',
+              }}>
+              {h.preview}
+            </Text>
+          </Btn>
+        ))}
 
-        <Animated.View
-          style={[styles.row, styles.rowLayer, styles.listLayer, listRowStyle]}
-          pointerEvents={subOpen ? 'box-none' : 'none'}>
-          <Pressable
-            onPress={closeSubMenu}
-            hitSlop={8}
-            style={styles.btn}
-            accessibilityLabel="Back to format tools">
-            <ChevronLeft size={20} color={iconColor} strokeWidth={1.75} />
-          </Pressable>
+        <Btn
+          label="Underline headings"
+          role="switch"
+          checked={headingUnderline}
+          onPress={() => setHeadingUnderline((u) => !u)}>
+          <Underline
+            size={18}
+            color={headingUnderline ? colors.ink : iconColor}
+            strokeWidth={headingUnderline ? 2.2 : 1.75}
+          />
+        </Btn>
 
-          {subMenu === 'list'
-            ? BULLET_LIST_STYLES.map((style) => (
-                <Pressable
-                  key={style.id}
-                  onPress={() => pickListStyle(style.id)}
-                  hitSlop={8}
-                  style={styles.btn}
-                  accessibilityLabel={style.label}>
-                  <Text
-                    style={{
-                      color: colors.ink,
-                      fontFamily: fonts.uiSemiBold,
-                      fontSize: style.id === 'disc' ? 18 : 15,
-                      minWidth: 22,
-                      textAlign: 'center',
-                    }}>
-                    {style.preview}
-                  </Text>
-                </Pressable>
-              ))
-            : null}
+        <Rule />
 
-          {subMenu === 'heading' ? (
-            <>
-              {HEADING_LEVELS.map((h) => (
-                <Pressable
-                  key={h.level}
-                  onPress={() => pickHeading(h.level)}
-                  hitSlop={8}
-                  style={styles.btn}
-                  accessibilityLabel={`${h.label}${headingUnderline ? ', underlined' : ''}`}>
-                  <Text
-                    style={{
-                      color: colors.ink,
-                      fontFamily: fonts.uiSemiBold,
-                      // Sizes hint at the result without breaking the row height.
-                      fontSize: h.level === 1 ? 17 : h.level === 2 ? 15 : 13,
-                      minWidth: 24,
-                      textAlign: 'center',
-                      textDecorationLine: headingUnderline ? 'underline' : 'none',
-                    }}>
-                    {h.preview}
-                  </Text>
-                </Pressable>
-              ))}
-              {/* Sticky toggle: choose underline, then pick a size. */}
-              <Pressable
-                onPress={() => setHeadingUnderline((u) => !u)}
-                hitSlop={8}
-                style={[
-                  styles.btn,
-                  headingUnderline && {
-                    backgroundColor: colors.surfaceSunken,
-                    borderRadius: 8,
-                  },
-                ]}
-                accessibilityRole="switch"
-                accessibilityState={{ checked: headingUnderline }}
-                accessibilityLabel="Underline heading">
-                <Underline
-                  size={18}
-                  color={headingUnderline ? colors.ink : iconColor}
-                  strokeWidth={headingUnderline ? 2.2 : 1.75}
-                />
-              </Pressable>
-            </>
-          ) : null}
-        </Animated.View>
+        {BULLET_LIST_STYLES.map((style) => (
+          <Btn
+            key={style.id}
+            label={style.label}
+            onPress={() => onInsert('bullet', { listStyle: style.id })}>
+            <Text
+              style={{
+                color: iconColor,
+                fontFamily: fonts.uiSemiBold,
+                fontSize: style.id === 'disc' ? 18 : 15,
+              }}>
+              {style.preview}
+            </Text>
+          </Btn>
+        ))}
+
+        <Rule />
+
+        <Btn label="Checklist" onPress={() => onInsert('checklist')}>
+          <CheckSquare size={18} color={iconColor} strokeWidth={1.75} />
+        </Btn>
+        <Btn label="Quote" onPress={() => onInsert('quote')}>
+          <Text style={{ color: iconColor, fontFamily: fonts.reading, fontSize: 20 }}>
+            &ldquo;
+          </Text>
+        </Btn>
+        <Btn label="Make verse" onPress={() => onInsert('verseMark')}>
+          <Bookmark size={18} color={iconColor} strokeWidth={1.75} />
+        </Btn>
+      </ScrollView>
+
+      {/* Pinned outside the scroll. Undo is the one control you reach for
+          *because* something went wrong, and having to find it first is the
+          worst possible moment to make someone swipe. */}
+      <View style={[styles.pinned, { borderLeftColor: colors.line }]}>
+        <Btn label="Undo" disabled={!canUndo || !onUndo} onPress={() => onUndo?.()}>
+          <Undo2
+            size={18}
+            color={canUndo && onUndo ? iconColor : colors.inkFaint}
+            strokeWidth={1.75}
+          />
+        </Btn>
+        <Btn label="Redo" disabled={!canRedo || !onRedo} onPress={() => onRedo?.()}>
+          <Redo2
+            size={18}
+            color={canRedo && onRedo ? iconColor : colors.inkFaint}
+            strokeWidth={1.75}
+          />
+        </Btn>
       </View>
     </View>
   );
 }
 
+function Btn({
+  children,
+  label,
+  onPress,
+  disabled,
+  role,
+  checked,
+}: {
+  children: ReactNode;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  role?: 'switch';
+  checked?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={disabled ? undefined : onPress}
+      disabled={disabled}
+      accessibilityRole={role ?? 'button'}
+      accessibilityLabel={label}
+      accessibilityState={role === 'switch' ? { checked } : { disabled: !!disabled }}
+      style={({ pressed }) => [styles.btn, { opacity: disabled ? 0.4 : pressed ? 0.5 : 1 }]}>
+      {children}
+    </Pressable>
+  );
+}
+
+/** Group divider. A hairline, never a box. */
+function Rule() {
+  const { colors } = useTheme();
+  return <View style={[styles.rule, { backgroundColor: colors.line }]} />;
+}
+
 const styles = StyleSheet.create({
   bar: {
-    paddingVertical: space[3],
-    paddingHorizontal: space[4],
+    flexDirection: 'row',
+    alignItems: 'center',
     borderTopWidth: StyleSheet.hairlineWidth,
+    /**
+     * Deliberate inset, not decoration.
+     *
+     * The screen pads the toolbar up by `keyboardDidShow`'s reported height,
+     * and on this Samsung that under-reports by about 12dp — its own key row
+     * (clipboard, emoji, settings) appears after the event fires, so the keys
+     * end up taller than the number the app was given. The row therefore sits
+     * ~12dp lower than it should and the bottom of the controls goes under the
+     * keyboard.
+     *
+     * The previous toolbar had `paddingVertical: 12` and never showed the
+     * problem: its icons were inset far enough that the clipped strip was
+     * empty. Measured on device at 48dp targets, the bottom 32px of every
+     * button was behind the keys. Keeping an inset here absorbs the
+     * discrepancy without trusting a number the platform gets wrong.
+     */
+    paddingBottom: space[3],
   },
-  viewport: {
-    height: 28,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  row: {
-    flexDirection: 'row',
+  rail: {
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: space[4],
-    height: 28,
-    width: '100%',
-  },
-  rowLayer: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: space[4],
-  },
-  listLayer: {
-    zIndex: 2,
+    paddingHorizontal: space[3],
   },
   btn: {
-    minWidth: 28,
-    minHeight: 28,
+    minWidth: HIT,
+    height: HIT,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 2,
+  },
+  rule: {
+    width: StyleSheet.hairlineWidth,
+    height: 20,
+    marginHorizontal: space[2],
+  },
+  pinned: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: space[1],
   },
 });

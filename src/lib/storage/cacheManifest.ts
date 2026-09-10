@@ -126,6 +126,15 @@ export function whisperScratchDirUri(): string | null {
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
+/**
+ * Cap on live-capture scratch.
+ *
+ * Exported because the recorder shows the remaining recording budget derived
+ * from it, and two copies of this number would drift apart the first time
+ * either was tuned.
+ */
+export const RECORDINGS_SCRATCH_CAP_BYTES = 128 * 1024 * 1024;
+
 export const CACHE_CATEGORIES: CacheCategory[] = [
   {
     id: 'whisper-scratch',
@@ -138,7 +147,11 @@ export const CACHE_CATEGORIES: CacheCategory[] = [
     // ~1.9 MB a minute, or 115 MB an hour. Age alone let a couple of hours of
     // recording sit as 200 MB of cache, which reads to a user as a leak.
     // Oldest scratch past the cap is evicted first.
-    policy: { maxAgeMs: DAY, sizeCapBytes: 128 * 1024 * 1024, disposableWhenIdle: true },
+    policy: {
+      maxAgeMs: DAY,
+      sizeCapBytes: RECORDINGS_SCRATCH_CAP_BYTES,
+      disposableWhenIdle: true,
+    },
     audioSensitive: true,
     active: true,
   },

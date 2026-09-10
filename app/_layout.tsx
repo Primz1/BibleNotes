@@ -43,6 +43,7 @@ import {
 } from '@/src/database/bible/version';
 import { deleteSupersededStudyDbs } from '@/src/database/study/schema';
 import {
+  hydrateLiveDetection,
   hydrateTheme,
   hydrateWhisperModel,
   useSettingsStore,
@@ -130,6 +131,11 @@ function RootLayout() {
     void hydrateTheme();
     void hydrateNoteUi();
     void hydrateReaderPrefs();
+    // These two were persisted but never read back: `hydrateWhisperModel` was
+    // imported here and not called, so a chosen Whisper model reset to base.en
+    // on every launch — the exact failure its own comment describes.
+    void hydrateWhisperModel();
+    void hydrateLiveDetection();
   }, []);
 
   useEffect(() => {

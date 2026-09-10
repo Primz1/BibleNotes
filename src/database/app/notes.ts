@@ -28,6 +28,15 @@ type NoteRow = {
   folder_name?: string | null;
 };
 
+type NoteUpdateBaseRow = {
+  title: string;
+  speaker: string | null;
+  content: string;
+  folder_id: string | null;
+  template: string | null;
+  favorite: number;
+};
+
 function mapNote(row: NoteRow, tags: Tag[] = []): Note {
   return {
     id: row.id,
@@ -183,15 +192,21 @@ export async function updateNote(
     favorite?: boolean;
   }
 ): Promise<Note | null> {
-  const existing = await getNote(db, id);
+  const existing = await db.getFirstAsync<NoteUpdateBaseRow>(
+    `SELECT title, speaker, content, folder_id, template, favorite
+     FROM notes
+     WHERE id = ? AND deleted_at IS NULL`,
+    [id]
+  );
   if (!existing) return null;
 
   const title = patch.title ?? existing.title;
-  const speaker = patch.speaker !== undefined ? patch.speaker : existing.speaker;
-  const content = patch.content ?? existing.content;
-  const folderId = patch.folderId !== undefined ? patch.folderId : existing.folderId;
-  const template = patch.template !== undefined ? patch.template : existing.template;
-  const favorite = patch.favorite !== undefined ? patch.favorite : existing.favorite;
+  const speaker = patch.speaker !== undefined ? patch.speaker : existing.speaker ?? '';
+  const content = patch.content ?? parseDocument(existing.content);
+  const folderId = patch.folderId !== undefined ? patch.folderId : existing.folder_id;
+  const template =
+    patch.template !== undefined ? patch.template : (existing.template as NoteTemplate) ?? null;
+  const favorite = patch.favorite !== undefined ? patch.favorite : existing.favorite === 1;
   const timestamp = now();
 
   await db.runAsync(

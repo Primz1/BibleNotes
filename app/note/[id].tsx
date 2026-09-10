@@ -42,6 +42,10 @@ import { getTemplate, type SermonTemplateId } from '@/src/features/sermon/templa
 import { documentToHtml, documentToMarkdown } from '@/src/services/export';
 import type { Block, EditorDocument } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
+import { insertNoteReference } from '@/src/database/app/references';
+import { useBibleStore } from '@/src/features/bible/store';
+import { useLiveDetectionStore } from '@/src/features/transcription/live/liveDetectionStore';
+import { RecordingPill } from '@/src/features/transcription/RecordingPill';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space, type } from '@/src/theme/tokens';
 import { parseReference } from '@/src/utils/parseReference';
@@ -130,6 +134,7 @@ export default function NoteEditorScreen() {
   const setCurrentNoteId = useNoteUiStore((s) => s.setCurrentNoteId);
   const history = useEditorHistory(typeof id === 'string' ? id : undefined);
   const applyingHistory = useRef(false);
+  const translation = useBibleStore((s) => s.translation);
 
   useEffect(() => {
     void hydrateNoteUi();
@@ -353,6 +358,56 @@ export default function NoteEditorScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [document, history]
   );
+
+  /**
+   * Place ribbon verses found by live detection while the sermon is running.
+   *
+   * The detector lives in `RecorderHost` at the app root, which has no
+   * document, so it queues and this drains. If the note was off screen while
+   * the queue filled — the split switched to Bible, or you stepped out — the
+   * pending verses land together when it remounts, still in preaching order.
+   *
+   * `appendBlocks` already refuses a scripture block whose reference is
+   * present, so a verse placed live is not duplicated when the full transcript
+   * is added at stop.
+   */
+  const liveQueued = useLiveDetectionStore((s) => s.queue.length);
+  useEffect(() => {
+    if (!document || liveQueued === 0 || typeof id !== 'string') return;
+    const found = useLiveDetectionStore.getState().drain(id);
+    if (!found.length) return;
+
+    appendBlocks(
+      found.map((ref) => ({
+        id: createBlockId(),
+        type: 'scripture' as const,
+        refId: createBlockId(),
+        label: ref.label,
+        note: '',
+      }))
+    );
+    useLiveDetectionStore.getState().markInserted(found.length);
+
+    // Keep the reference searchable, the same as a verse inserted from the
+    // detected-references strip.
+    void (async () => {
+      try {
+        const db = await getAppDb();
+        for (const ref of found) {
+          await insertNoteReference(db, {
+            noteId: id,
+            bookId: ref.bookId,
+            chapter: ref.chapter,
+            verseStart: ref.verseStart,
+            verseEnd: ref.verseEnd,
+            translation,
+          });
+        }
+      } catch (e) {
+        Sentry.captureException(e);
+      }
+    })();
+  }, [liveQueued, document, id, appendBlocks, translation]);
 
   const restoreDocument = useCallback(
     (doc: EditorDocument) => {
@@ -619,13 +674,7 @@ export default function NoteEditorScreen() {
             onRestoreDocument={restoreDocument}
             splitAreaHeight={splitAreaHeight}
             onSplitAreaLayout={onSplitAreaLayout}
-            keyboardOffset={
-              bottomPaneMode === 'none'
-                ? 0
-                : Platform.OS === 'ios'
-                  ? 0
-                  : Math.min(keyboardPad, 24)
-            }>
+            keyboardOpen={keyboardOpen}>
             <ScrollView
               style={styles.editorScroll}
               contentContainerStyle={{
@@ -742,6 +791,19 @@ export default function NoteEditorScreen() {
         </View>
 
         <View style={{ paddingBottom: toolbarKeyboardLift }}>
+          {/* The split folds away while you type, and the mode bar — which
+              normally carries the recording pill — goes with it. This is that
+              pill, moved to the one strip still on screen, so a live mic is
+              never running with nothing to say so. */}
+          {keyboardOpen ? (
+            <RecordingPill
+              variant="bar"
+              onOpen={() => {
+                Keyboard.dismiss();
+                setBottomPaneMode('audio');
+              }}
+            />
+          ) : null}
           <BlockToolbar
             onInsert={onInsert}
             onUndo={onUndo}

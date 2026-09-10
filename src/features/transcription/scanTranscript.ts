@@ -29,6 +29,24 @@ export type RawCandidate = {
 type Sentence = { text: string; start: number; end: number };
 
 /**
+ * Book and chapter still in force at the end of a scan.
+ *
+ * Only ever produced from a mention the scan already judged trustworthy, so a
+ * caller threading it into the next scan is not re-deciding anything — it is
+ * carrying forward a decision this module already made.
+ */
+export type CarryOverContext = {
+  bookId: number;
+  chapter: number;
+};
+
+export type ScanResult = {
+  candidates: RawCandidate[];
+  /** Feed into the next call to continue the walk across a boundary. */
+  context: CarryOverContext | null;
+};
+
+/**
  * Split on sentence ends while keeping offsets into the original string.
  *
  * Offsets are the point of this: the preview highlights detected references
@@ -71,13 +89,36 @@ function refKey(c: { bookId: number; chapter: number; verseStart: number; verseE
  * twelve" for the next ten minutes.
  */
 export function scanTranscript(transcript: string): RawCandidate[] {
+  return scanTranscriptWithContext(transcript).candidates;
+}
+
+/**
+ * The same walk, with the carry-over context threaded in and out.
+ *
+ * Live mode scans ~10 seconds of speech at a time, and `ctxBook`/`ctxChapter`
+ * are per-call locals: without seeding them, a chunk scan resets the context
+ * every eight seconds and the whole carry-over path — every medium-tier
+ * detection in the app — silently never fires. The book was named eight
+ * minutes and sixty chunks ago; carrying trailing *words* forward cannot
+ * restore it, only carrying the state can.
+ *
+ * Batch mode calls `scanTranscript` above and is unaffected: with no incoming
+ * context this behaves exactly as it did before the parameter existed.
+ *
+ * `charRange` offsets are relative to `transcript` as passed, so a caller that
+ * prepends boundary context is responsible for rebasing them.
+ */
+export function scanTranscriptWithContext(
+  transcript: string,
+  incoming: CarryOverContext | null = null
+): ScanResult {
   const sentences = splitWithOffsets(transcript);
   const out: RawCandidate[] = [];
   const seen = new Set<string>();
 
   /** Book and chapter most recently named outright. */
-  let ctxBook: number | null = null;
-  let ctxChapter: number | null = null;
+  let ctxBook: number | null = incoming?.bookId ?? null;
+  let ctxChapter: number | null = incoming?.chapter ?? null;
 
   const push = (c: RawCandidate) => {
     // The same reference preached three times inserts once.
@@ -161,5 +202,11 @@ export function scanTranscript(transcript: string): RawCandidate[] {
     }
   }
 
-  return out;
+  return {
+    candidates: out,
+    context:
+      ctxBook != null && ctxChapter != null
+        ? { bookId: ctxBook, chapter: ctxChapter }
+        : null,
+  };
 }

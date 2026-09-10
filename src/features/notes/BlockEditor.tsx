@@ -1150,21 +1150,26 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
               style={[styles.scriptureEdit, { color: colors.accent, fontFamily: fonts.uiMedium }]}
             />
           ) : (
-            // Bounded to the card itself — `alignSelf: 'flex-start'` keeps this
-            // from stretching the full width of the note and swallowing taps
-            // that were aimed at the text beside it.
-            <Pressable
-              onPress={() => setArmedScriptureId(armed ? null : block.id)}
-              onLongPress={() => {
-                setArmedScriptureId(null);
-                setEditingScriptureRefId(block.id);
-                setScriptureRefDraft(displayLabel);
-              }}
-              delayLongPress={350}
-              style={{ alignSelf: 'flex-start' }}
-              accessibilityHint="Tap to select this verse, then Backspace to remove it. Long-press to edit the reference.">
-              <RibbonVerse label={displayLabel} />
-            </Pressable>
+            // No wrapping Pressable. One used to sit here to arm the card, and
+            // it swallowed every tap before the ribbon's own header could see
+            // one — which is why these stopped opening. The ribbon owns both
+            // gestures now: tap opens it, double-tap arms it for Backspace.
+            //
+            // `alignSelf: 'flex-start'` still bounds the card to its own width
+            // so it does not stretch across the note and catch taps aimed at
+            // the text beside it.
+            <View style={{ alignSelf: 'flex-start' }}>
+              <RibbonVerse
+                label={displayLabel}
+                selected={armed}
+                onDoubleTap={() => setArmedScriptureId(armed ? null : block.id)}
+                onLongPress={() => {
+                  setArmedScriptureId(null);
+                  setEditingScriptureRefId(block.id);
+                  setScriptureRefDraft(displayLabel);
+                }}
+              />
+            </View>
           )}
         </View>
       );

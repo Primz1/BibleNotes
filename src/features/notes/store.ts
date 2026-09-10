@@ -5,6 +5,7 @@ import { getAppDb } from '@/src/database';
 import * as notesDb from '@/src/database/app/notes';
 import type { EditorDocument } from '@/src/types/blocks';
 import type { Note, NoteListItem, NoteTemplate } from '@/src/types/models';
+import { extractPreviewRefs } from '@/src/utils/plainText';
 import { userFacingError } from '@/src/utils/userFacingError';
 
 type NotesState = {
@@ -42,6 +43,32 @@ type NotesState = {
   deleteNote: (id: string) => Promise<void>;
   clearActiveNote: () => void;
 };
+
+function mergeNoteIntoList(notes: NoteListItem[], note: Note): NoteListItem[] {
+  const index = notes.findIndex((item) => item.id === note.id);
+  if (index < 0) return notes;
+
+  const current = notes[index];
+  const next: NoteListItem = {
+    ...current,
+    title: note.title || 'Untitled',
+    plainText: note.plainText,
+    folderId: note.folderId,
+    template: note.template,
+    favorite: note.favorite,
+    speaker: note.speaker,
+    updatedAt: note.updatedAt,
+    tags: note.tags ?? current.tags,
+    previewRefs: extractPreviewRefs(note.plainText),
+  };
+
+  const merged = [...notes];
+  merged[index] = next;
+  return merged.sort((a, b) => {
+    if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
+}
 
 export const useNotesStore = create<NotesState>((set, get) => ({
   notes: [],
@@ -116,9 +143,23 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     if (patch.tagNames) {
       await notesDb.setNoteTags(db, active.id, patch.tagNames);
     }
-    const refreshed = updated ? await notesDb.getNote(db, active.id) : null;
-    set({ activeNote: refreshed, saving: false, saved: true });
-    await get().loadNotes();
+    const refreshed = patch.tagNames && updated ? await notesDb.getNote(db, active.id) : updated;
+    set((state) => ({
+      activeNote: refreshed,
+      saving: false,
+      saved: true,
+      notes: refreshed ? mergeNoteIntoList(state.notes, refreshed) : state.notes,
+    }));
+
+    // Structural changes can move the note in or out of the current filter;
+    // ordinary autosaves only need the visible row refreshed in memory.
+    if (
+      patch.favorite !== undefined ||
+      patch.folderId !== undefined ||
+      patch.tagNames !== undefined
+    ) {
+      await get().loadNotes();
+    }
   },
 
   toggleFavorite: async (id, favorite) => {

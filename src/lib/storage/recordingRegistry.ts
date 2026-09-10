@@ -17,10 +17,6 @@ export function unregisterActiveRecording(uri: string): void {
   if (uri) active.delete(uri);
 }
 
-export function hasActiveRecordings(): boolean {
-  return active.size > 0;
-}
-
 /** Normalized key variants (full path, basename, id) for every in-progress file. */
 export function activeRecordingKeys(): Set<string> {
   const keys = new Set<string>();

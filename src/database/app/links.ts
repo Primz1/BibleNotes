@@ -66,19 +66,6 @@ export async function getBacklinks(
   );
 }
 
-export async function getOutLinks(
-  db: SQLiteDatabase,
-  noteId: string
-): Promise<{ id: string; title: string }[]> {
-  return db.getAllAsync(
-    `SELECT n.id, n.title
-     FROM note_links l
-     JOIN notes n ON n.id = l.target_id
-     WHERE l.source_id = ? AND n.deleted_at IS NULL
-     ORDER BY n.title COLLATE NOCASE`,
-    [noteId]
-  );
-}
 
 /**
  * Sync [[wiki links]] from document labels into note_links.

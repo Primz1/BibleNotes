@@ -50,20 +50,28 @@ export function TaggedVerseText({
         <Text style={{ fontFamily: fonts.mono, color: colors.accent, fontSize: 11, lineHeight }}>
           {verseNumber}{' '}
         </Text>
-        <Text style={{ flex: 1, flexWrap: 'wrap' }}>
+        {/* `underline` must sit on this outer node, not the word nodes. It is
+            the selection indicator, and it was missing here entirely: tapping a
+            verse in a tagged translation set the selection state but drew
+            nothing, because this branch returns before the untagged renderer
+            that applies it. */}
+        <Text style={[{ flex: 1, flexWrap: 'wrap' }, underline]}>
           {words.map((w, i) => {
             const tagged = !!w.strongs_number;
             return (
               <Text key={`${w.position}-${i}`}>
                 <Text
-                  onPress={() => void openWordStudy(w.word, w.strongs_number)}
+                  onPress={tagged ? () => void openWordStudy(w.word, w.strongs_number) : undefined}
                   style={{
-                    color: tagged ? colors.ink : colors.ink,
+                    color: colors.ink,
                     fontFamily: fonts.reading,
                     fontSize,
                     lineHeight,
-                    textDecorationLine: tagged ? 'underline' : 'none',
-                    textDecorationColor: tagged ? colors.accentTint : 'transparent',
+                    // Suppressed while selected: the per-word tint and the
+                    // selection rule are both accent underlines, and drawing
+                    // both turns the line into a smear.
+                    textDecorationLine: tagged && !underlined ? 'underline' : 'none',
+                    textDecorationColor: tagged && !underlined ? colors.accentTint : 'transparent',
                   }}>
                   {w.word}
                 </Text>

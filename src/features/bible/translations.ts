@@ -83,8 +83,3 @@ export function supportsRedLetter(id: string): boolean {
 export function isKnownTranslation(id: string): boolean {
   return TRANSLATIONS.some((t) => t.id === id);
 }
-
-export function nextTranslation(id: string): string {
-  const i = TRANSLATIONS.findIndex((t) => t.id === id);
-  return TRANSLATIONS[(i + 1) % TRANSLATIONS.length]?.id ?? 'WEB';
-}

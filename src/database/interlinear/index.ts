@@ -30,10 +30,6 @@ export async function getInterlinearDb(): Promise<SQLite.SQLiteDatabase> {
   return openPromise;
 }
 
-export function getInterlinearDbSync(): SQLite.SQLiteDatabase | null {
-  return interlinearDb;
-}
-
 /** Called after the downloaded file is deleted so the next access re-opens it. */
 export function clearInterlinearDb() {
   interlinearDb = null;

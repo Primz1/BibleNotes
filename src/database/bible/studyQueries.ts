@@ -11,13 +11,6 @@ import { expandWordForms } from '@/src/features/study/stem';
 /** Word study always uses BSB — that's where verse_words Strong's tags live. */
 export const STUDY_TRANSLATION = 'BSB';
 
-export type StrongsCoverage = {
-  otTagged: number;
-  otTotal: number;
-  ntTagged: number;
-  ntTotal: number;
-};
-
 export type BridgeHit = {
   strongsNumber: string;
   lemma: string | null;
@@ -29,39 +22,10 @@ export type StudyVerse = VerseRow & {
   matchedWord?: string | null;
 };
 
-let coverageCache: StrongsCoverage | null = null;
-
-/** A0 — how complete BSB Strong's tagging is (honest UI copy). */
-export async function getStrongsCoverage(db: SQLiteDatabase): Promise<StrongsCoverage> {
-  if (coverageCache) return coverageCache;
-
-  const row = await db.getFirstAsync<{
-    otTagged: number;
-    otTotal: number;
-    ntTagged: number;
-    ntTotal: number;
-  }>(
-    `SELECT
-       (SELECT COUNT(DISTINCT v.id) FROM verses v
-          JOIN verse_words vw ON vw.verse_id = v.id AND vw.strongs_number IS NOT NULL
-        WHERE v.translation = 'BSB' AND v.book_id BETWEEN 1 AND 39) AS otTagged,
-       (SELECT COUNT(*) FROM verses WHERE translation = 'BSB' AND book_id BETWEEN 1 AND 39) AS otTotal,
-       (SELECT COUNT(DISTINCT v.id) FROM verses v
-          JOIN verse_words vw ON vw.verse_id = v.id AND vw.strongs_number IS NOT NULL
-        WHERE v.translation = 'BSB' AND v.book_id BETWEEN 40 AND 66) AS ntTagged,
-       (SELECT COUNT(*) FROM verses WHERE translation = 'BSB' AND book_id BETWEEN 40 AND 66) AS ntTotal`
-  );
-
-  coverageCache = {
-    otTagged: row?.otTagged ?? 0,
-    otTotal: row?.otTotal ?? 0,
-    ntTagged: row?.ntTagged ?? 0,
-    ntTotal: row?.ntTotal ?? 0,
-  };
-  return coverageCache;
-}
-
 /** A1 — English word study via FTS (BSB). */
+/** Shorter than this, a prefix search returns most of Scripture. */
+const MIN_ENGLISH_QUERY = 3;
+
 export async function searchEnglishStudy(
   db: SQLiteDatabase,
   query: string,
@@ -69,25 +33,73 @@ export async function searchEnglishStudy(
 ): Promise<StudyVerse[]> {
   const q = normalizeSearchText(query);
   if (!q) return [];
+  // Below three characters a prefix match is meaningless -- "he" matches most
+  // of the Bible. Strong's numbers never reach here; runStudy routes those
+  // before this is called.
+  if (q.replace(/[^a-z0-9]/gi, '').length < MIN_ENGLISH_QUERY) return [];
 
+  // Relevance decides *which* verses; canonical order decides how they are
+  // shown. Ordering the match itself by book put Genesis 1:1 at the top of
+  // every broad query -- typing "hea" prefix-matched 3,022 verses and the
+  // reader got "In the beginning" rather than anything about healing. Sorting
+  // the ranked subset back into Bible order keeps the book grouping in the
+  // list working, which a bare bm25 ordering would break.
   const run = async (match: string) =>
     db.getAllAsync<StudyVerse>(
-      `SELECT v.*
-       FROM verses_fts f
-       JOIN verses v ON v.id = f.rowid
-       WHERE f.text MATCH ? AND v.translation = ?
-       ORDER BY v.book_id, v.chapter, v.verse
-       LIMIT ?`,
+      `SELECT * FROM (
+         SELECT v.*
+         FROM verses_fts f
+         JOIN verses v ON v.id = f.rowid
+         WHERE f.text MATCH ? AND v.translation = ?
+         ORDER BY bm25(verses_fts)
+         LIMIT ?
+       )
+       ORDER BY book_id, chapter, verse`,
       [match, STUDY_TRANSLATION, limit]
     );
 
+  /**
+   * Word-prefix scan for when FTS5 isn't there.
+   *
+   * The wa-sqlite build expo-sqlite ships for web is compiled without FTS5, so
+   * `verses_fts MATCH` throws and word study died with "no such module: fts5"
+   * rather than degrading. Matching on a leading space mirrors FTS prefix
+   * semantics — "sit" finds "sitting", never "vi(sit)ed" mid-word.
+   */
+  const runScan = async (tokens: string[], combine: 'AND' | 'OR') => {
+    const clause = tokens
+      .map(() => `(' ' || lower(text)) LIKE ? ESCAPE '\\'`)
+      .join(` ${combine} `);
+    const patterns = tokens.map((t) => `% ${t.replace(/([\\%_])/g, '\\$1')}%`);
+    return db.getAllAsync<StudyVerse>(
+      `SELECT * FROM verses
+       WHERE translation = ? AND (${clause})
+       ORDER BY book_id, chapter, verse
+       LIMIT ?`,
+      [STUDY_TRANSLATION, ...patterns, limit]
+    );
+  };
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+
   const andQ = buildFtsAndQuery(q);
   if (andQ) {
-    const rows = await run(andQ);
-    if (rows.length) return rows;
+    try {
+      const rows = await run(andQ);
+      if (rows.length) return rows;
+    } catch {
+      // Index unavailable, not "no matches" — scan instead of surfacing an error.
+      return tokens.length ? runScan(tokens, 'AND') : [];
+    }
   }
   const orQ = buildFtsOrQuery(q);
-  if (orQ) return run(orQ);
+  if (orQ) {
+    try {
+      return await run(orQ);
+    } catch {
+      return tokens.length ? runScan(tokens, 'OR') : [];
+    }
+  }
   return [];
 }
 

@@ -55,54 +55,6 @@ export async function getLexeme(
   );
 }
 
-export async function getInterlinearVerse(
-  db: SQLiteDatabase,
-  bookId: number,
-  chapter: number,
-  verse: number
-): Promise<InterlinearVerse | null> {
-  const row = await db.getFirstAsync<{
-    ref: string;
-    book: string;
-    book_id: number;
-    chapter: number;
-    verse: number;
-    text: string;
-    alignment_json: string;
-  }>(
-    `SELECT ref, book, book_id, chapter, verse, text, alignment_json
-     FROM verses WHERE book_id = ? AND chapter = ? AND verse = ?`,
-    [bookId, chapter, verse]
-  );
-  if (!row) return null;
-
-  const tokens = await db.getAllAsync<InterlinearToken>(
-    `SELECT id, book, book_id, chapter, verse, position, surface, translit, strongs, lemma, morph, gloss
-     FROM tokens
-     WHERE book_id = ? AND chapter = ? AND verse = ?
-     ORDER BY position`,
-    [bookId, chapter, verse]
-  );
-
-  let alignment: AlignmentSpan[] = [];
-  try {
-    alignment = JSON.parse(row.alignment_json) as AlignmentSpan[];
-  } catch {
-    alignment = [];
-  }
-
-  return {
-    ref: row.ref,
-    book: row.book,
-    book_id: row.book_id,
-    chapter: row.chapter,
-    verse: row.verse,
-    text: row.text,
-    tokens,
-    alignment,
-  };
-}
-
 export async function getInterlinearChapter(
   db: SQLiteDatabase,
   bookId: number,

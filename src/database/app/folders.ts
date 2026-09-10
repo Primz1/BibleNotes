@@ -59,22 +59,6 @@ export async function createFolder(
   };
 }
 
-export async function renameFolder(
-  db: SQLiteDatabase,
-  id: string,
-  name: string
-): Promise<void> {
-  await db.runAsync(`UPDATE folders SET name = ?, updated_at = ? WHERE id = ?`, [
-    name.trim(),
-    now(),
-    id,
-  ]);
-}
-
-export async function deleteFolder(db: SQLiteDatabase, id: string): Promise<void> {
-  await db.runAsync(`DELETE FROM folders WHERE id = ?`, [id]);
-}
-
 export async function ensureDefaultFolders(db: SQLiteDatabase): Promise<Folder[]> {
   const existing = await listFolders(db);
   if (existing.length > 0) return existing;

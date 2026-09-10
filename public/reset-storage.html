@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reset web storage — Church Notes</title>
+<style>
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #14110F; color: #ECE6DC;
+    font: 400 14px/1.6 -apple-system, Segoe UI, system-ui, sans-serif;
+  }
+  main { max-width: 560px; padding: 32px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { color: #9A9084; }
+  button {
+    font: inherit; color: #fff; background: #D65A52; border: 0;
+    border-radius: 8px; padding: 10px 16px; cursor: pointer; margin-top: 8px;
+  }
+  pre {
+    background: #1C1815; border: 1px solid #2E2823; border-radius: 8px;
+    padding: 12px; white-space: pre-wrap; color: #ECE6DC; margin-top: 16px;
+  }
+  a { color: #D65A52; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Reset web storage</h1>
+  <p>
+    The web preview keeps <code>app.db</code>, <code>bible.db</code> and
+    <code>study.db</code> in the browser's OPFS. If that store gets wedged —
+    stopping the dev server mid-write will do it — the app boots straight into
+    "Couldn't access local storage".
+  </p>
+  <p>
+    This page lives outside the app bundle on purpose: it never opens the
+    databases, so nothing here is holding a lock and the files can actually be
+    deleted. Clearing means the next app load re-imports the bundled databases,
+    including the ~119&nbsp;MB Bible, and any notes made <em>in the browser</em>
+    are lost. Your phone is untouched.
+  </p>
+  <button id="go">Clear OPFS databases</button>
+  <pre id="out">Ready.</pre>
+  <p><a href="/">← back to the app</a></p>
+</main>
+
+<script>
+  const out = document.getElementById('out');
+  const log = (m) => { out.textContent += '\n' + m; };
+
+  async function list() {
+    const root = await navigator.storage.getDirectory();
+    const names = [];
+    for await (const [name, handle] of root.entries()) names.push(name + ' (' + handle.kind + ')');
+    return names;
+  }
+
+  document.getElementById('go').onclick = async () => {
+    out.textContent = 'Working…';
+    try {
+      log('before: ' + (await list()).join(', ') || 'before: (empty)');
+      const root = await navigator.storage.getDirectory();
+      for await (const [name] of root.entries()) {
+        try {
+          await root.removeEntry(name, { recursive: true });
+          log('removed ' + name);
+        } catch (e) {
+          log('could NOT remove ' + name + ' — ' + e.name + ': ' + e.message);
+        }
+      }
+      const left = await list();
+      log(left.length ? 'still present: ' + left.join(', ') : 'OPFS is now empty.');
+      if (navigator.storage.estimate) {
+        const { usage, quota } = await navigator.storage.estimate();
+        log('usage ' + (usage / 1e6).toFixed(1) + ' MB of ' + (quota / 1e6).toFixed(0) + ' MB quota');
+      }
+      log('Done. Reload the app — the first load re-imports the databases and is slow.');
+    } catch (e) {
+      log('failed: ' + e.name + ' — ' + e.message);
+    }
+  };
+</script>
+</body>
+</html>

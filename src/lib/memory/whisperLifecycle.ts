@@ -28,6 +28,18 @@ export interface IdleUnloader {
   touch(): void;
   /** Force an unload now iff no job is active (used on memory pressure). */
   releaseIfIdle(): Promise<void>;
+  /**
+   * Pin the model across a whole session rather than a single job.
+   *
+   * Live detection transcribes a short window every few seconds, so it is
+   * *idle* in the gaps — which is precisely when memory pressure released the
+   * model on the A15, and the reload cost 19.7s inside a recording that was
+   * otherwise turning windows around in 2.3s. Reloading mid-sermon costs far
+   * more than the RAM it returns, so a held model declines both the idle timer
+   * and `releaseIfIdle`.
+   */
+  hold(): void;
+  releaseHold(): void;
   activeJobs(): number;
   /** Cancel timers (teardown). */
   dispose(): void;
@@ -40,6 +52,8 @@ export function createIdleUnloader(options: IdleUnloaderOptions): IdleUnloader {
   const clearTimer = options.clearTimer ?? ((h) => clearTimeout(h));
 
   let active = 0;
+  /** Session-level pins. Non-zero means "do not unload, whatever else says". */
+  let holds = 0;
   let handle: ReturnType<typeof setTimeout> | null = null;
   let lastActivity = now();
 
@@ -52,10 +66,10 @@ export function createIdleUnloader(options: IdleUnloaderOptions): IdleUnloader {
 
   const arm = (): void => {
     cancelTimer();
-    if (active > 0) return; // never schedule while a job is running
+    if (active > 0 || holds > 0) return; // never schedule while pinned or running
     handle = setTimer(() => {
       handle = null;
-      if (active > 0) return; // a job started while we waited — abort
+      if (active > 0 || holds > 0) return; // pinned or busy while we waited — abort
       void Promise.resolve(options.release())
         .then(() => options.onUnload?.())
         .catch(() => {
@@ -79,8 +93,16 @@ export function createIdleUnloader(options: IdleUnloaderOptions): IdleUnloader {
       lastActivity = now();
       if (active === 0) arm();
     },
+    hold(): void {
+      holds++;
+      cancelTimer();
+    },
+    releaseHold(): void {
+      holds = Math.max(0, holds - 1);
+      if (holds === 0 && active === 0) arm();
+    },
     async releaseIfIdle(): Promise<void> {
-      if (active > 0) return; // never unload mid-job
+      if (active > 0 || holds > 0) return; // never unload mid-job or mid-session
       cancelTimer();
       await Promise.resolve(options.release());
       options.onUnload?.();

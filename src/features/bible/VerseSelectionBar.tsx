@@ -1,7 +1,14 @@
 import { useCallback, useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
-import { BookmarkPlus, CornerDownLeft, Share2, Shuffle, X } from 'lucide-react-native';
+import {
+  BookmarkPlus,
+  CornerDownLeft,
+  NotebookPen,
+  Share2,
+  Shuffle,
+  X,
+} from 'lucide-react-native';
 import * as Sentry from '@sentry/react-native';
 
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
@@ -13,6 +20,9 @@ import {
   useVerseSelectionStore,
 } from '@/src/features/bible/verseSelectionStore';
 import { useBasketStore } from '@/src/features/study/basketStore';
+import { undoBasketInsert, type InsertResult } from '@/src/features/study/insertBasket';
+import { sendVersesToNote } from '@/src/features/study/sendVersesToNote';
+import { UndoToast } from '@/src/features/study/UndoToast';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space } from '@/src/theme/tokens';
 import { getBookById } from '@/src/utils/bookNames';
@@ -22,7 +32,7 @@ type Props = {
   chapter: number;
   /** Rows for the visible chapter, so actions can read verse text. */
   verses: VerseRow[];
-  /** Present only inside a note's split view. */
+  /** Present only inside a note's split view — appends to the note being edited. */
   onInsertVerse?: (label: string) => void;
   onNavigate: (bookId: number, chapter: number, verse: number) => void;
 };
@@ -30,12 +40,9 @@ type Props = {
 /**
  * Actions for a verse selection.
  *
- * Mounted once by the reader and hidden when nothing is selected, so tapping
- * verses never mounts or unmounts it — it just reads the count.
- *
- * Everything here routes into systems that already exist: the study basket,
- * the note insert callback, the cross-reference table. No second capture
- * pipeline.
+ * Visual language follows 21st.dev ActionToolbar: one shared-border dock with
+ * rounded inner buttons, primary action tinted, secondaries quiet. Church Notes
+ * tokens only — no purple chrome, no floating FAB blob.
  */
 export function VerseSelectionBar({
   bookId,
@@ -51,6 +58,7 @@ export function VerseSelectionBar({
   const [sheet, setSheet] = useState<{ title: string; actions: ActionSheetItem[] } | null>(
     null
   );
+  const [undo, setUndo] = useState<InsertResult | null>(null);
 
   const picked = selectedVersesInOrder(selected);
   const book = getBookById(bookId);
@@ -77,13 +85,23 @@ export function VerseSelectionBar({
     clear();
   }, [addItem, bookId, chapter, clear, picked]);
 
-  const insertIntoNote = useCallback(() => {
-    if (!onInsertVerse) return;
-    // One labelled reference for the whole run reads better in a note than
-    // one ribbon per verse.
-    onInsertVerse(label);
-    clear();
-  }, [clear, label, onInsertVerse]);
+  const sendToNote = useCallback(async () => {
+    if (onInsertVerse) {
+      onInsertVerse(label);
+      clear();
+      return;
+    }
+    try {
+      const result = await sendVersesToNote(
+        picked.map((verse) => ({ bookId, chapter, verse })),
+        label
+      );
+      clear();
+      if (result) setUndo(result);
+    } catch (e) {
+      Sentry.captureException(e);
+    }
+  }, [bookId, chapter, clear, label, onInsertVerse, picked]);
 
   const shareSelection = useCallback(async () => {
     try {
@@ -94,8 +112,6 @@ export function VerseSelectionBar({
   }, [label, selectedText]);
 
   const showCrossRefs = useCallback(async () => {
-    // Cross-references are per verse; use the first selected one so the list
-    // stays a list rather than a merge of six unrelated sets.
     const verse = picked[0];
     if (verse === undefined) return;
     try {
@@ -130,61 +146,104 @@ export function VerseSelectionBar({
     }
   }, [book?.name, bookId, chapter, clear, onNavigate, picked]);
 
+  const noteLabel = onInsertVerse ? 'Insert' : 'Note';
+  const noteIcon = onInsertVerse ? (
+    <CornerDownLeft size={18} color={colors.accentStrong} strokeWidth={2} />
+  ) : (
+    <NotebookPen size={18} color={colors.accentStrong} strokeWidth={2} />
+  );
+
   return (
     <>
       {picked.length > 0 ? (
         <Animated.View
-          entering={FadeInDown.duration(140)}
+          entering={FadeInDown.duration(160)}
           exiting={FadeOutDown.duration(120)}
-          style={[
-            styles.bar,
-            { backgroundColor: colors.surface, borderTopColor: colors.line },
-          ]}>
-          <View style={styles.labelRow}>
-            <Text
-              numberOfLines={1}
-              style={{ color: colors.ink, fontFamily: fonts.uiSemiBold, fontSize: 13 }}>
-              {label}
-            </Text>
-            <Pressable
-              onPress={clear}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel="Clear selection">
-              <X size={17} color={colors.inkMuted} strokeWidth={2} />
-            </Pressable>
-          </View>
+          style={styles.dockWrap}
+          pointerEvents="box-none">
+          <View
+            style={[
+              styles.dock,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.line,
+              },
+            ]}>
+            <View style={styles.metaRow}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  color: colors.ink,
+                  fontFamily: fonts.uiSemiBold,
+                  fontSize: 13,
+                }}>
+                {label}
+              </Text>
+              {picked.length > 1 ? (
+                <View style={[styles.countPill, { backgroundColor: colors.surfaceSunken }]}>
+                  <Text style={{ color: colors.inkMuted, fontFamily: fonts.mono, fontSize: 11 }}>
+                    {picked.length}
+                  </Text>
+                </View>
+              ) : null}
+              <Pressable
+                onPress={clear}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Clear selection"
+                style={({ pressed }) => [
+                  styles.clearBtn,
+                  { opacity: pressed ? 0.5 : 1 },
+                ]}>
+                <X size={16} color={colors.inkMuted} strokeWidth={2} />
+              </Pressable>
+            </View>
 
-          <View style={styles.actions}>
-            <BarAction
-              icon={<BookmarkPlus size={17} color={colors.accent} strokeWidth={1.9} />}
-              label="Study"
-              tint={colors.accent}
-              onPress={addToBasket}
-            />
-            {onInsertVerse ? (
-              <BarAction
-                icon={<CornerDownLeft size={17} color={colors.ink} strokeWidth={1.9} />}
-                label="Insert"
-                tint={colors.ink}
-                onPress={insertIntoNote}
+            <View
+              style={[
+                styles.toolbar,
+                {
+                  backgroundColor: colors.surfaceSunken,
+                  borderColor: colors.line,
+                },
+              ]}>
+              <DockAction
+                icon={noteIcon}
+                label={noteLabel}
+                primary
+                onPress={() => void sendToNote()}
               />
-            ) : null}
-            <BarAction
-              icon={<Shuffle size={17} color={colors.ink} strokeWidth={1.9} />}
-              label="Refs"
-              tint={colors.ink}
-              onPress={() => void showCrossRefs()}
-            />
-            <BarAction
-              icon={<Share2 size={17} color={colors.ink} strokeWidth={1.9} />}
-              label="Share"
-              tint={colors.ink}
-              onPress={() => void shareSelection()}
-            />
+              <View style={[styles.sep, { backgroundColor: colors.line }]} />
+              <DockAction
+                icon={<BookmarkPlus size={17} color={colors.inkMuted} strokeWidth={1.9} />}
+                label="Study"
+                onPress={addToBasket}
+              />
+              <DockAction
+                icon={<Shuffle size={17} color={colors.inkMuted} strokeWidth={1.9} />}
+                label="Refs"
+                onPress={() => void showCrossRefs()}
+              />
+              <DockAction
+                icon={<Share2 size={17} color={colors.inkMuted} strokeWidth={1.9} />}
+                label="Share"
+                onPress={() => void shareSelection()}
+              />
+            </View>
           </View>
         </Animated.View>
       ) : null}
+
+      <UndoToast
+        visible={undo !== null}
+        message={undo ? `Saved to ${undo.noteTitle}` : ''}
+        onUndo={() => {
+          if (undo) void undoBasketInsert(undo);
+          setUndo(null);
+        }}
+        onDismiss={() => setUndo(null)}
+      />
 
       <ActionSheet
         visible={sheet !== null}
@@ -196,50 +255,107 @@ export function VerseSelectionBar({
   );
 }
 
-function BarAction({
+function DockAction({
   icon,
   label,
-  tint,
+  primary = false,
   onPress,
 }: {
   icon: React.ReactNode;
   label: string;
-  tint: string;
+  primary?: boolean;
   onPress: () => void;
 }) {
+  const { colors } = useTheme();
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={({ pressed }) => [styles.action, { opacity: pressed ? 0.6 : 1 }]}>
+      style={({ pressed }) => [
+        styles.action,
+        primary && styles.actionPrimary,
+        primary && { backgroundColor: colors.accentTint },
+        { opacity: pressed ? 0.6 : 1 },
+      ]}>
       {icon}
-      <Text style={{ color: tint, fontFamily: fonts.uiMedium, fontSize: 11 }}>{label}</Text>
+      <Text
+        numberOfLines={1}
+        style={{
+          color: primary ? colors.accentStrong : colors.inkMuted,
+          fontFamily: primary ? fonts.uiSemiBold : fonts.uiMedium,
+          fontSize: 11,
+        }}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  bar: {
-    paddingHorizontal: space[4],
+  dockWrap: {
+    paddingHorizontal: space[3],
+    paddingBottom: space[2],
+    paddingTop: space[1],
+  },
+  dock: {
+    borderRadius: radius.card + 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: space[3],
     paddingTop: space[2],
     paddingBottom: space[2],
-    borderTopWidth: StyleSheet.hairlineWidth,
     gap: space[2],
+    // Soft lift without multi-layer purple glow — one quiet shadow.
+    shadowColor: '#1A1613',
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
   },
-  labelRow: {
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space[3],
+    gap: space[2],
+    paddingHorizontal: 2,
   },
-  actions: { flexDirection: 'row', gap: space[2] },
+  countPill: {
+    minWidth: 22,
+    height: 20,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  clearBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    borderRadius: radius.button + 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 3,
+    gap: 2,
+  },
+  sep: {
+    width: StyleSheet.hairlineWidth,
+    alignSelf: 'stretch',
+    marginVertical: 6,
+  },
   action: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
-    paddingVertical: 7,
+    paddingVertical: 9,
     borderRadius: radius.button,
+  },
+  actionPrimary: {
+    flex: 1.45,
+    paddingHorizontal: space[2],
   },
 });

@@ -12,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyState } from '@/src/components/EmptyState';
 import { InkSpinner } from '@/src/components/InkSpinner';
+import { ScreenHeader } from '@/src/components/ScreenHeader';
 import { getAppDb } from '@/src/database';
 import {
   listReferencesGrouped,
@@ -151,19 +152,7 @@ export default function ScriptureIndexScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={12}
-          accessibilityLabel="Back"
-          style={styles.backBtn}>
-          <ChevronLeft size={headerIcon} color={colors.ink} strokeWidth={1.75} />
-        </Pressable>
-        <Text style={[styles.title, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
-          Scripture Index
-        </Text>
-        <View style={{ width: headerIcon + 8 }} />
-      </View>
+      <ScreenHeader title="Scripture Index" />
 
       {loading ? (
         <View style={styles.centered}>
@@ -195,18 +184,7 @@ export default function ScriptureIndexScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: space[3],
-    paddingBottom: space[3],
-  },
-  backBtn: { padding: 4 },
-  title: {
-    fontSize: 18,
-  },
+  safe: { flex: 1, paddingTop: space[1] },
   list: {
     paddingBottom: space[8],
   },
@@ -215,8 +193,10 @@ const styles = StyleSheet.create({
     paddingTop: space[4],
     paddingBottom: space[2],
   },
+  // Margin rather than padding, so the hairline stops at the text gutter like
+  // every other list instead of running edge to edge.
   row: {
-    paddingHorizontal: space[5],
+    marginHorizontal: space[5],
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },

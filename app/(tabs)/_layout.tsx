@@ -1,16 +1,26 @@
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { Tabs } from 'expo-router';
 import { BookOpen, NotebookPen, Search } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Glass } from '@/src/components/Glass';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts } from '@/src/theme/tokens';
+import { fonts, radius } from '@/src/theme/tokens';
 import { useLayoutScale } from '@/src/utils/scale';
 
+/** Gap between the floating bar and the screen edges. */
+const BAR_GUTTER = 16;
+const BAR_GAP_TOP = 8;
+const BAR_GAP_BOTTOM = 6;
+/** Inset of the tab items inside the glass, so the selected pill clears its rim. */
+const ITEM_INSET = 6;
+
 export default function TabLayout() {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const { icon } = useLayoutScale();
+  // Grows with the system font scale along with the icon and label.
+  const barHeight = Math.round(icon * 2.6);
 
   return (
     <Tabs
@@ -23,13 +33,40 @@ export default function TabLayout() {
       safeAreaInsets={{ bottom: insets.bottom, top: 0, left: 0, right: 0 }}
       screenOptions={{
         headerShown: false,
+        // Neutral selection: the accent colour is reserved for Scripture.
         tabBarActiveTintColor: colors.ink,
         tabBarInactiveTintColor: colors.inkFaint,
+        tabBarActiveBackgroundColor: isDark ? colors.line : colors.surfaceSunken,
         tabBarHideOnKeyboard: true,
+        // A glass capsule floating over the page ground, rather than a full-bleed
+        // strip. The bar itself stays in the layout, so no screen needs extra
+        // bottom padding to keep its last row clear.
+        tabBarBackground: () => (
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]}>
+            <Glass
+              style={[
+                styles.capsule,
+                { bottom: insets.bottom + BAR_GAP_BOTTOM, top: BAR_GAP_TOP },
+              ]}
+            />
+          </View>
+        ),
         tabBarStyle: {
-          backgroundColor: colors.surface,
-          borderTopColor: colors.line,
-          borderTopWidth: StyleSheet.hairlineWidth,
+          backgroundColor: 'transparent',
+          borderTopWidth: 0,
+          elevation: 0,
+          height: barHeight + BAR_GAP_TOP + BAR_GAP_BOTTOM + insets.bottom,
+          paddingTop: BAR_GAP_TOP,
+          paddingBottom: insets.bottom + BAR_GAP_BOTTOM,
+          paddingHorizontal: BAR_GUTTER + ITEM_INSET,
+        },
+        // The item's own background is square; rounding and clipping its wrapper
+        // turns the selected tab's tint into a pill.
+        tabBarItemStyle: {
+          marginVertical: ITEM_INSET,
+          marginHorizontal: 2,
+          borderRadius: radius.pill,
+          overflow: 'hidden',
         },
         tabBarLabelStyle: {
           fontFamily: fonts.uiMedium,
@@ -67,3 +104,12 @@ export default function TabLayout() {
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  capsule: {
+    position: 'absolute',
+    left: BAR_GUTTER,
+    right: BAR_GUTTER,
+    borderRadius: radius.pill,
+  },
+});

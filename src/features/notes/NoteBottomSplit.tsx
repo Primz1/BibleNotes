@@ -436,7 +436,8 @@ export function NoteBottomSplit({
                     ]}>
                     <Icon
                       size={18}
-                      color={active ? colors.accent : colors.inkMuted}
+                      // Ink, not accent: accent is reserved for Scripture.
+                      color={active ? colors.ink : colors.inkMuted}
                       strokeWidth={active ? 2.1 : 1.75}
                     />
                   </Pressable>

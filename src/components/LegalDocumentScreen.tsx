@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ScreenHeader } from '@/src/components/ScreenHeader';
 import { LEGAL_CONTACT_EMAIL, LEGAL_EFFECTIVE_DATE } from '@/src/legal/contact';
 import type { LegalSection } from '@/src/legal/content';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts, space, type } from '@/src/theme/tokens';
+import { fonts, space } from '@/src/theme/tokens';
 
 type Props = {
   title: string;
@@ -16,21 +16,12 @@ type Props = {
 
 export function LegalDocumentScreen({ title, sections, footer }: Props) {
   const { colors } = useTheme();
-  const router = useRouter();
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top', 'bottom']}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button">
-          <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>Back</Text>
-        </Pressable>
-        <Text style={[styles.title, { color: colors.ink, fontFamily: fonts.uiSemiBold }]} numberOfLines={1}>
-          {title}
-        </Text>
-        <View style={{ width: 40 }} />
-      </View>
+      <ScreenHeader title={title} />
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
-        <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, fontSize: 13, marginBottom: space[4] }}>
+        <Text style={[styles.effective, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
           Effective {LEGAL_EFFECTIVE_DATE}
         </Text>
         {sections
@@ -48,8 +39,12 @@ export function LegalDocumentScreen({ title, sections, footer }: Props) {
         {footer}
         <Pressable
           onPress={() => void Linking.openURL(`mailto:${LEGAL_CONTACT_EMAIL}`)}
-          style={{ marginTop: space[4], marginBottom: space[8] }}>
-          <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{LEGAL_CONTACT_EMAIL}</Text>
+          accessibilityRole="link"
+          style={styles.contact}>
+          {/* Ink with an underline: accent is reserved for Scripture. */}
+          <Text style={[styles.contactText, { color: colors.ink, fontFamily: fonts.uiMedium }]}>
+            {LEGAL_CONTACT_EMAIL}
+          </Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>
@@ -57,17 +52,12 @@ export function LegalDocumentScreen({ title, sections, footer }: Props) {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: space[5],
-    paddingBottom: space[3],
-  },
-  title: { ...type.screenTitle, fontSize: 17, flex: 1, textAlign: 'center' },
-  body: { paddingHorizontal: space[5], paddingBottom: space[6] },
+  safe: { flex: 1, paddingTop: space[1] },
+  body: { paddingHorizontal: space[5], paddingTop: space[2], paddingBottom: space[6] },
+  effective: { fontSize: 13, lineHeight: 18, marginBottom: space[5] },
   section: { marginBottom: space[5] },
-  heading: { fontSize: 15, marginBottom: space[2] },
-  paragraph: { fontSize: 15, lineHeight: 22 },
+  heading: { fontSize: 16, lineHeight: 22, marginBottom: space[2] },
+  paragraph: { fontSize: 15, lineHeight: 23 },
+  contact: { marginTop: space[2], marginBottom: space[8] },
+  contactText: { fontSize: 15, textDecorationLine: 'underline' },
 });

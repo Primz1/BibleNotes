@@ -1,12 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
-import { BookOpen, MoreHorizontal, Search } from 'lucide-react-native';
+import { BookOpen, MoreHorizontal } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -21,12 +16,14 @@ import { useNotesStore } from '@/src/features/notes/store';
 import { TemplatePicker } from '@/src/features/sermon/TemplatePicker';
 import { getTemplate, type SermonTemplateId } from '@/src/features/sermon/templates';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts, space, type } from '@/src/theme/tokens';
+import { space } from '@/src/theme/tokens';
 import { useLayoutScale } from '@/src/utils/scale';
 
 export default function NotesHomeScreen() {
   const { colors } = useTheme();
   const { headerIcon } = useLayoutScale();
+  // Sized to sit level with the pills; the same ratio the Bible reader uses.
+  const actionIcon = Math.round(headerIcon * 0.88);
   const router = useRouter();
   const notes = useNotesStore((s) => s.notes);
   const loading = useNotesStore((s) => s.loading);
@@ -90,34 +87,48 @@ export default function NotesHomeScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
-          Notes
-        </Text>
-        <View style={styles.headerActions}>
-          <ThemeToggle size={headerIcon} />
+      {/*
+        No "Notes" title — the tab bar already names the screen. The folder
+        filter takes the top row instead, since choosing what to look at is the
+        first thing you do here. Search lives in the tab bar, so it has no
+        button of its own.
+      */}
+      <View style={styles.topBar}>
+        <View style={styles.pills}>
+          <FolderPills pills={pills} activeId={activePill} onSelect={onSelectPill} />
+          {/* Pills scroll beneath the actions; fade them out instead of
+              slicing the last one in half against the divider. */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.fade,
+              {
+                experimental_backgroundImage: `linear-gradient(to right, ${colors.bg}00, ${colors.bg})`,
+              },
+            ]}
+          />
+        </View>
+        <View style={styles.actions}>
+          <View style={[styles.divider, { backgroundColor: colors.line }]} />
+          <View style={styles.iconBtn}>
+            <ThemeToggle size={actionIcon} />
+          </View>
           <Pressable
             onPress={() => router.push('/scripture-index')}
-            hitSlop={12}
-            accessibilityLabel="Scripture Index">
-            <BookOpen size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
-          </Pressable>
-          <Pressable
-            onPress={() => router.push('/(tabs)/search')}
-            hitSlop={12}
-            accessibilityLabel="Search">
-            <Search size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
+            accessibilityRole="button"
+            accessibilityLabel="Scripture Index"
+            style={({ pressed }) => [styles.iconBtn, { opacity: pressed ? 0.6 : 1 }]}>
+            <BookOpen size={actionIcon} color={colors.inkMuted} strokeWidth={1.75} />
           </Pressable>
           <Pressable
             onPress={() => router.push('/settings')}
-            hitSlop={12}
-            accessibilityLabel="Settings">
-            <MoreHorizontal size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+            style={({ pressed }) => [styles.iconBtn, { opacity: pressed ? 0.6 : 1 }]}>
+            <MoreHorizontal size={actionIcon} color={colors.inkMuted} strokeWidth={1.75} />
           </Pressable>
         </View>
       </View>
-
-      <FolderPills pills={pills} activeId={activePill} onSelect={onSelectPill} />
 
       <FlashList
         data={notes}
@@ -153,20 +164,43 @@ export default function NotesHomeScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: space[3] },
-  header: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: space[5],
-    paddingBottom: space[3],
+    marginBottom: space[2],
   },
-  title: {
-    ...type.screenTitle,
+  // Explicit grow/shrink, not `flex: 1`: FolderPills sets `flexGrow: 0`, and in
+  // Yoga an explicit flexGrow beats the `flex` shorthand whatever the order —
+  // which left the pills at zero width.
+  pills: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
   },
-  headerActions: {
+  actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    // With the 40pt button's own inset, the last glyph lands about 20pt from
+    // the edge — the same gutter the list and the pills use on the left.
+    paddingRight: space[3],
+  },
+  fade: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 32,
+  },
+  divider: {
+    width: StyleSheet.hairlineWidth,
+    height: 20,
+    marginRight: space[1],
+  },
+  iconBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   list: {
     paddingHorizontal: space[5],

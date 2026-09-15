@@ -1,5 +1,13 @@
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 
+import { Glass } from '@/src/components/Glass';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, radius, space, type } from '@/src/theme/tokens';
 
@@ -12,16 +20,17 @@ type Props = {
   pills: Pill[];
   activeId: string;
   onSelect: (id: string) => void;
+  style?: StyleProp<ViewStyle>;
 };
 
-export function FolderPills({ pills, activeId, onSelect }: Props) {
+export function FolderPills({ pills, activeId, onSelect, style }: Props) {
   const { colors } = useTheme();
 
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      style={styles.scroll}
+      style={[styles.scroll, style]}
       contentContainerStyle={styles.row}>
       {pills.map((pill) => {
         const active = pill.id === activeId;
@@ -29,22 +38,21 @@ export function FolderPills({ pills, activeId, onSelect }: Props) {
           <Pressable
             key={pill.id}
             onPress={() => onSelect(pill.id)}
-            style={[
-              styles.pill,
-              {
-                backgroundColor: active ? colors.ink : colors.surfaceSunken,
-              },
-            ]}>
-            <Text
-              style={[
-                styles.label,
-                {
-                  color: active ? colors.bg : colors.inkMuted,
-                  fontFamily: fonts.uiMedium,
-                },
-              ]}>
-              {pill.label}
-            </Text>
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>
+            <Glass tone={active ? 'ink' : 'neutral'} style={styles.pill}>
+              <Text
+                style={[
+                  styles.label,
+                  {
+                    color: active ? colors.bg : colors.inkMuted,
+                    fontFamily: fonts.uiMedium,
+                  },
+                ]}>
+                {pill.label}
+              </Text>
+            </Glass>
           </Pressable>
         );
       })}
@@ -57,9 +65,12 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 0 },
   row: {
     alignItems: 'center',
-    paddingHorizontal: space[5],
+    paddingLeft: space[5],
+    paddingRight: space[3],
     gap: space[2],
-    paddingBottom: space[3],
+    // Symmetric, so anything beside the row centres on the pills. Also room
+    // for their drop shadow, which the scroll view would otherwise clip.
+    paddingVertical: space[1],
   },
   pill: {
     paddingHorizontal: space[4],

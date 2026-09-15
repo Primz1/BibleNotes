@@ -689,7 +689,7 @@ export function TopicBrowser({ query }: Props) {
       return (
         <Text
           style={{
-            paddingHorizontal: space[4],
+            paddingHorizontal: space[5],
             // The generous top gap is what divides the shortcuts from the
             // alphabet, and each letter run from the next.
             paddingTop: space[6],
@@ -907,7 +907,7 @@ export function TopicBrowser({ query }: Props) {
       return (
         <Text
           style={{
-            paddingHorizontal: space[4],
+            paddingHorizontal: space[5],
             paddingTop: space[4],
             paddingBottom: 6,
             color: colors.inkMuted,
@@ -1083,7 +1083,11 @@ export function TopicBrowser({ query }: Props) {
       ) : null}
 
       {loading ? (
-        <VerseListSkeleton />
+        // The skeleton has no gutter of its own; without this its bars ran
+        // edge to edge while every real row sits inside the page margin.
+        <View style={styles.skeletonPad}>
+          <VerseListSkeleton />
+        </View>
       ) : error ? (
         <EmptyState title="Topics unavailable" body={error} />
       ) : rows.length === 0 ? (
@@ -1124,13 +1128,14 @@ export function TopicBrowser({ query }: Props) {
 }
 
 const styles = StyleSheet.create({
+  skeletonPad: { paddingHorizontal: space[5], paddingTop: space[2] },
   root: { flex: 1, minHeight: 0 },
   listWrap: { flex: 1, minHeight: 0 },
   // Clears the rail's letters at rest. The drag pill is wider still, but it
   // only exists while a finger is down, when nobody is reading the row under it.
   listWithRail: { paddingRight: 30 },
   rootsBlock: {
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingTop: space[3],
     paddingBottom: space[4],
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -1139,14 +1144,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: space[3],
   },
   topicRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space[3],
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -1158,7 +1163,7 @@ const styles = StyleSheet.create({
   refRow: {
     flexDirection: 'row',
     gap: space[3],
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -1172,7 +1177,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   noteBlock: {
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingTop: space[4],
     paddingBottom: space[4],
     borderBottomWidth: StyleSheet.hairlineWidth,

@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { NotebookPen, Search as SearchIcon, X } from 'lucide-react-native';
+import {
+  ArrowRight,
+  BookOpen,
+  ChevronRight,
+  Hash,
+  Info,
+  Library,
+  NotebookPen,
+} from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Sentry from '@sentry/react-native';
 
 import { ActionSheet, type ActionSheetItem } from '@/src/components/ActionSheet';
 import { EmptyState } from '@/src/components/EmptyState';
+import { SearchField } from '@/src/components/SearchField';
+import { SegmentedControl } from '@/src/components/SegmentedControl';
 import { NotesListSkeleton, VerseListSkeleton } from '@/src/components/Skeleton';
 import { userFacingError } from '@/src/utils/userFacingError';
 import { getAppDb } from '@/src/database';
@@ -34,7 +38,7 @@ import { sendVersesToNote } from '@/src/features/study/sendVersesToNote';
 import { undoBasketInsert, type InsertResult } from '@/src/features/study/insertBasket';
 import { UndoToast } from '@/src/features/study/UndoToast';
 import { useTheme } from '@/src/theme/ThemeProvider';
-import { fonts, radius, space, type } from '@/src/theme/tokens';
+import { fonts, space } from '@/src/theme/tokens';
 import { formatReference, suggestBooks } from '@/src/utils/bookNames';
 import { parseReference } from '@/src/utils/parseReference';
 import { scaled } from '@/src/utils/scale';
@@ -42,7 +46,7 @@ import { scaled } from '@/src/utils/scale';
 type SearchMode = 'notes' | 'bible' | 'study';
 
 type Row =
-  | { kind: 'header'; id: string; label: string }
+  | { kind: 'header'; id: string; label: string; count: number }
   | { kind: 'note-line'; id: string; text: string }
   | { kind: 'ref'; id: string; label: string; bookId: number; chapter: number; verseStart: number }
   | { kind: 'book'; id: string; bookId: number; name: string; abbreviation: string }
@@ -55,6 +59,13 @@ const MODES: { id: SearchMode; label: string }[] = [
   { id: 'bible', label: 'Bible' },
   { id: 'study', label: 'Study' },
 ];
+
+/**
+ * Shown before anything is typed in Bible mode. Tapping one runs it, so the
+ * empty screen demonstrates each kind of query instead of describing them —
+ * the same approach as the starter words in word study.
+ */
+const BIBLE_EXAMPLES = ['John 3:16', 'Psalm 23:1', 'Romans 8:28', 'grace', 'shepherd'];
 
 export default function SearchScreen() {
   const { colors } = useTheme();
@@ -205,9 +216,13 @@ export default function SearchScreen() {
     if (mode === 'study') return [];
     if (mode === 'notes') {
       return [
-        ...(notes.length ? [{ kind: 'header' as const, id: 'h-notes', label: 'NOTES' }] : []),
+        ...(notes.length
+          ? [{ kind: 'header' as const, id: 'h-notes', label: 'Notes', count: notes.length }]
+          : []),
         ...notes.map((n) => ({ kind: 'note' as const, ...n })),
-        ...(tags.length ? [{ kind: 'header' as const, id: 'h-tags', label: 'TAGS' }] : []),
+        ...(tags.length
+          ? [{ kind: 'header' as const, id: 'h-tags', label: 'Tags', count: tags.length }]
+          : []),
         ...tags.map((t) => ({ kind: 'tag' as const, ...t })),
       ];
     }
@@ -226,7 +241,7 @@ export default function SearchScreen() {
         : []),
       ...(bookHits.length
         ? [
-            { kind: 'header' as const, id: 'h-books', label: 'BOOKS' },
+            { kind: 'header' as const, id: 'h-books', label: 'Books', count: bookHits.length },
             ...bookHits.map((b) => ({
               kind: 'book' as const,
               id: `book-${b.id}`,
@@ -242,7 +257,8 @@ export default function SearchScreen() {
             {
               kind: 'header' as const,
               id: 'h-verses',
-              label: verseMode === 'broadened' ? 'SCRIPTURE — PARTIAL MATCHES' : 'SCRIPTURE',
+              label: verseMode === 'broadened' ? 'Partial matches' : 'Scripture',
+              count: verses.length,
             },
           ]
         : []),
@@ -291,33 +307,47 @@ export default function SearchScreen() {
     });
   }, []);
 
+  // Ink & Ribbon: rows are separated by hairlines, never boxed or tinted, and
+  // the accent colour appears only on Scripture references.
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<Row>) => {
       if (item.kind === 'header') {
         return (
-          <Text style={[styles.group, { color: colors.inkMuted, fontFamily: fonts.uiMedium }]}>
-            {item.label}
-          </Text>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionLabel, { color: colors.inkMuted, fontFamily: fonts.uiSemiBold }]}>
+              {item.label}
+            </Text>
+            <Text style={[styles.sectionCount, { color: colors.inkFaint, fontFamily: fonts.mono }]}>
+              {item.count}
+            </Text>
+          </View>
         );
       }
       if (item.kind === 'note-line') {
         return (
-          <Text style={[styles.noteLine, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
-            {item.text}
-          </Text>
+          <View style={styles.notice}>
+            <Info size={14} color={colors.inkFaint} strokeWidth={2} style={styles.noticeIcon} />
+            <Text style={[styles.noticeText, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
+              {item.text}
+            </Text>
+          </View>
         );
       }
       if (item.kind === 'ref') {
         return (
           <Pressable
             onPress={() => goToPassage(item.bookId, item.chapter)}
+            accessibilityRole="button"
+            accessibilityLabel={`Go to ${item.label}`}
             style={({ pressed }) => [
+              styles.inline,
               styles.jump,
-              { borderBottomColor: colors.line, opacity: pressed ? 0.55 : 1 },
+              { borderBottomColor: colors.line, opacity: pressed ? 0.6 : 1 },
             ]}>
-            <Text style={{ color: colors.accent, fontFamily: fonts.uiSemiBold }}>
-              Go to {item.label}
+            <Text style={[styles.flex, styles.jumpLabel, { color: colors.accent, fontFamily: fonts.uiSemiBold }]}>
+              {item.label}
             </Text>
+            <ArrowRight size={18} color={colors.inkMuted} strokeWidth={2} />
           </Pressable>
         );
       }
@@ -325,11 +355,22 @@ export default function SearchScreen() {
         return (
           <Pressable
             onPress={() => goToPassage(item.bookId, 1)}
-            style={[styles.row, { borderBottomColor: colors.line }]}>
-            <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>{item.name}</Text>
-            <Text style={{ marginTop: 2, color: colors.inkFaint, fontFamily: fonts.ui }}>
-              {item.abbreviation}
-            </Text>
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+            <View style={styles.icon}>
+              <BookOpen size={18} color={colors.inkFaint} strokeWidth={1.9} />
+            </View>
+            <View style={[styles.rowBody, styles.inline, { borderBottomColor: colors.line }]}>
+              <View style={styles.flex}>
+                <Text style={[styles.rowTitle, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
+                  {item.name}
+                </Text>
+                <Text style={[styles.rowMeta, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
+                  {item.abbreviation}
+                </Text>
+              </View>
+              <ChevronRight size={18} color={colors.inkFaint} strokeWidth={2} />
+            </View>
           </Pressable>
         );
       }
@@ -340,38 +381,55 @@ export default function SearchScreen() {
               setFilterTag(item.id);
               router.push('/(tabs)');
             }}
-            style={styles.row}>
-            <Text style={{ color: colors.ink, fontFamily: fonts.uiMedium }}>
-              #{item.name}{' '}
-              <Text style={{ color: colors.inkFaint }}>({item.count})</Text>
-            </Text>
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+            <View style={styles.icon}>
+              <Hash size={17} color={colors.inkFaint} strokeWidth={2} />
+            </View>
+            <View style={[styles.rowBody, styles.inline, { borderBottomColor: colors.line }]}>
+              <View style={styles.flex}>
+                <Text style={[styles.rowTitle, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
+                  {item.name}
+                </Text>
+                <Text style={[styles.rowMeta, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
+                  {item.count} {item.count === 1 ? 'note' : 'notes'}
+                </Text>
+              </View>
+              <ChevronRight size={18} color={colors.inkFaint} strokeWidth={2} />
+            </View>
           </Pressable>
         );
       }
       if (item.kind === 'verse') {
         const label = formatReference(item.book_id, item.chapter, item.verse);
+        // A reference lookup matched no words, so there is nothing to emphasise.
+        const term = item.listId.startsWith('ref-') ? '' : query;
         return (
           <View style={[styles.verseRow, { borderBottomColor: colors.line }]}>
             <Pressable
               onPress={() => goToPassage(item.book_id, item.chapter, item.verse)}
               onLongPress={() => openVerseActions(item.book_id, item.chapter, item.verse)}
               delayLongPress={280}
-              style={styles.verseBody}
+              style={({ pressed }) => [styles.flex, { opacity: pressed ? 0.6 : 1 }]}
               accessibilityRole="button"
               accessibilityLabel={label}
               accessibilityHint="Opens in the Bible reader. Long-press for more actions.">
-              <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium }}>{label}</Text>
-              <Text
-                numberOfLines={2}
+              <Text style={[styles.verseRef, { color: colors.accent, fontFamily: fonts.uiSemiBold }]}>
+                {label}
+              </Text>
+              <Highlighted
+                text={item.text}
+                term={term}
+                numberOfLines={3}
                 style={{
                   marginTop: 4,
                   color: colors.inkMuted,
                   fontFamily: fonts.reading,
                   fontSize: scaled(15),
-                  lineHeight: scaled(22),
-                }}>
-                {item.text}
-              </Text>
+                  lineHeight: scaled(23),
+                }}
+                strongStyle={{ color: colors.ink, fontFamily: fonts.readingMedium }}
+              />
             </Pressable>
             <Pressable
               onPress={() =>
@@ -380,14 +438,8 @@ export default function SearchScreen() {
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={`Send ${label} to note`}
-              style={({ pressed }) => [
-                styles.sendBtn,
-                {
-                  backgroundColor: colors.accentTint,
-                  opacity: pressed ? 0.6 : 1,
-                },
-              ]}>
-              <NotebookPen size={16} color={colors.accent} strokeWidth={2} />
+              style={({ pressed }) => [styles.sendBtn, { opacity: pressed ? 0.5 : 1 }]}>
+              <NotebookPen size={18} color={colors.inkMuted} strokeWidth={1.9} />
             </Pressable>
           </View>
         );
@@ -395,150 +447,145 @@ export default function SearchScreen() {
       return (
         <Pressable
           onPress={() => router.push(`/note/${item.id}`)}
-          style={[styles.row, { borderBottomColor: colors.line }]}>
-          <Text style={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}>
-            {item.title}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+          <View style={[styles.icon, styles.iconTop]}>
+            <NotebookPen size={18} color={colors.inkFaint} strokeWidth={1.9} />
+          </View>
+          <View style={[styles.rowBody, { borderBottomColor: colors.line }]}>
+            <Text
+              numberOfLines={1}
+              style={[styles.rowTitle, { color: colors.ink, fontFamily: fonts.uiSemiBold }]}>
+              {item.title}
+            </Text>
             {item.folderName ? (
-              <Text style={{ color: colors.inkFaint, fontFamily: fonts.ui }}>
-                {'  · '}
+              <Text style={[styles.rowMeta, { color: colors.inkFaint, fontFamily: fonts.ui }]}>
                 {item.folderName}
               </Text>
             ) : null}
-          </Text>
-          {item.snippet ? (
-            <Text
-              numberOfLines={2}
-              style={{
-                marginTop: 4,
-                color: colors.inkMuted,
-                fontFamily: fonts.reading,
-                fontSize: scaled(15),
-                lineHeight: scaled(22),
-              }}>
-              {item.snippet}
-            </Text>
-          ) : null}
+            {item.snippet ? (
+              // The user's own words, so the UI face — Literata is kept for Scripture.
+              <Highlighted
+                text={item.snippet}
+                term={query}
+                numberOfLines={2}
+                style={{
+                  marginTop: 4,
+                  color: colors.inkMuted,
+                  fontFamily: fonts.ui,
+                  fontSize: scaled(14),
+                  lineHeight: scaled(20),
+                }}
+                strongStyle={{ color: colors.ink, fontFamily: fonts.uiSemiBold }}
+              />
+            ) : null}
+          </View>
         </Pressable>
       );
     },
-    [colors, goToPassage, openVerseActions, router, sendVerseToNote, setFilterTag]
+    [colors, query, goToPassage, openVerseActions, router, sendVerseToNote, setFilterTag]
   );
+
+  const renderBody = () => {
+    if (!query.trim()) {
+      if (mode === 'notes') return null;
+      return (
+        <View style={styles.idle}>
+          {BIBLE_EXAMPLES.map((example) => {
+            const isReference = /\d/.test(example);
+            return (
+              <Pressable
+                key={example}
+                onPress={() => setQuery(example)}
+                accessibilityRole="button"
+                accessibilityLabel={`Search for ${example}`}
+                style={({ pressed }) => [
+                  styles.exampleRow,
+                  { borderBottomColor: colors.line, opacity: pressed ? 0.6 : 1 },
+                ]}>
+                <Text
+                  style={[
+                    styles.exampleText,
+                    {
+                      color: isReference ? colors.accent : colors.ink,
+                      fontFamily: fonts.uiMedium,
+                    },
+                  ]}>
+                  {example}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            onPress={() => router.push('/scripture-index')}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.exampleRow,
+              styles.inline,
+              { borderBottomColor: colors.line, opacity: pressed ? 0.6 : 1 },
+            ]}>
+            <Library size={18} color={colors.inkMuted} strokeWidth={1.9} />
+            <Text style={[styles.flex, styles.exampleText, { color: colors.ink, fontFamily: fonts.uiMedium }]}>
+              Scripture Index
+            </Text>
+            <ChevronRight size={18} color={colors.inkFaint} strokeWidth={2} />
+          </Pressable>
+        </View>
+      );
+    }
+
+    if (searchError) {
+      return (
+        <Pressable onPress={() => setRetryTick((t) => t + 1)}>
+          <EmptyState title="Search didn’t finish" body={`${searchError} Tap to try again.`} />
+        </Pressable>
+      );
+    }
+
+    if (searching && data.length === 0) {
+      // Shaped like the results that are coming, so nothing jumps when they land.
+      return (
+        <View style={styles.skeleton}>
+          {mode === 'notes' ? <NotesListSkeleton rows={5} /> : <VerseListSkeleton rows={4} />}
+        </View>
+      );
+    }
+
+    if (empty && !searching) {
+      return <EmptyState title={`No matches for “${query.trim()}”`} />;
+    }
+
+    return (
+      <FlashList
+        data={data}
+        keyExtractor={(item) => (item.kind === 'verse' ? item.listId : item.id)}
+        getItemType={(item) => item.kind}
+        contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        renderItem={renderRow}
+      />
+    );
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]} edges={['top']}>
-      <View
-        style={[styles.modeRow, { borderBottomColor: colors.line }]}
-        accessibilityRole="tablist">
-        {MODES.map((m) => {
-          const active = mode === m.id;
-          return (
-            <Pressable
-              key={m.id}
-              onPress={() => setMode(m.id)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              style={styles.modeTab}>
-              <Text
-                style={{
-                  color: active ? colors.ink : colors.inkMuted,
-                  fontFamily: active ? fonts.uiSemiBold : fonts.uiMedium,
-                  fontSize: 15,
-                }}>
-                {m.label}
-              </Text>
-              {/* The indicator is the only mark of state — no pill, no fill. */}
-              <View
-                style={[
-                  styles.modeUnderline,
-                  { backgroundColor: active ? colors.accent : 'transparent' },
-                ]}
-              />
-            </Pressable>
-          );
-        })}
-      </View>
+      {/* No page title: the tab bar already names this screen, and the scope
+          switch says what is being searched. */}
+      <SegmentedControl options={MODES} value={mode} onChange={setMode} style={styles.scope} />
 
       {mode === 'study' ? (
         <StudyPanel />
       ) : (
         <>
-          <View style={[styles.field, { borderColor: colors.line }]}>
-            <SearchIcon size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={
-                mode === 'notes'
-                  ? 'Note title, tag, or phrase…'
-                  : 'jh, John 3:16, or a word…'
-              }
-              placeholderTextColor={colors.inkFaint}
-              autoFocus
-              autoCorrect={false}
-              autoCapitalize="none"
-              style={[styles.input, { color: colors.ink, fontFamily: fonts.ui }]}
-            />
-            {query ? (
-              <Pressable onPress={() => setQuery('')} hitSlop={8}>
-                <X size={scaled(18)} color={colors.inkMuted} strokeWidth={1.75} />
-              </Pressable>
-            ) : null}
-          </View>
-
-          {!query.trim() ? (
-            <View style={styles.idleBlock}>
-              <Text
-                style={{
-                  color: colors.inkFaint,
-                  fontFamily: fonts.ui,
-                  fontSize: 15,
-                  lineHeight: 22,
-                }}>
-                {mode === 'notes'
-                  ? 'Search your notes and tags.'
-                  : 'Type a book (jh), a reference (jn 3:16), or a word from Scripture.'}
-              </Text>
-              {mode === 'bible' ? (
-                <Pressable
-                  onPress={() => router.push('/scripture-index')}
-                  hitSlop={8}
-                  style={{ marginTop: space[3] }}>
-                  <Text style={{ color: colors.accent, fontFamily: fonts.uiMedium, fontSize: 14 }}>
-                    Browse Scripture Index
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-
-          {empty && !searching && !searchError ? (
-            <Text style={[styles.idle, { color: colors.inkMuted, fontFamily: fonts.ui }]}>
-              Nothing matched &apos;{query.trim()}&apos; — try fewer letters or a book abbr.
-            </Text>
-          ) : null}
-
-          {searchError ? (
-            <Pressable onPress={() => setRetryTick((t) => t + 1)}>
-              <EmptyState
-                title="Search didn’t finish"
-                body={`${searchError} Tap to try again.`}
-              />
-            </Pressable>
-          ) : searching && data.length === 0 ? (
-            // Shaped like the results that are coming, so nothing jumps when they land.
-            <View style={styles.list}>
-              {mode === 'notes' ? <NotesListSkeleton rows={5} /> : <VerseListSkeleton rows={4} />}
-            </View>
-          ) : (
-            <FlashList
-              data={data}
-              keyExtractor={(item) => (item.kind === 'verse' ? item.listId : item.id)}
-              getItemType={(item) => item.kind}
-              contentContainerStyle={styles.list}
-              keyboardShouldPersistTaps="handled"
-              renderItem={renderRow}
-            />
-          )}
+          <SearchField
+            value={query}
+            onChangeText={setQuery}
+            placeholder={mode === 'notes' ? 'Titles, tags, or phrases' : 'Book, reference, or word'}
+            autoFocus
+            style={styles.field}
+          />
+          {renderBody()}
         </>
       )}
 
@@ -582,88 +629,166 @@ export default function SearchScreen() {
   );
 }
 
+/** Renders `text` with every word of `term` (two letters or more) emphasised. */
+function Highlighted({
+  text,
+  term,
+  style,
+  strongStyle,
+  numberOfLines,
+}: {
+  text: string;
+  term: string;
+  style: StyleProp<TextStyle>;
+  strongStyle: StyleProp<TextStyle>;
+  numberOfLines?: number;
+}) {
+  const words = term
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!words.length) {
+    return (
+      <Text style={style} numberOfLines={numberOfLines}>
+        {text}
+      </Text>
+    );
+  }
+  // A capturing split keeps the matches, at every odd index.
+  const parts = text.split(new RegExp(`(${words.join('|')})`, 'ig'));
+  return (
+    <Text style={style} numberOfLines={numberOfLines}>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <Text key={i} style={strongStyle}>
+            {part}
+          </Text>
+        ) : (
+          part
+        )
+      )}
+    </Text>
+  );
+}
+
 const styles = StyleSheet.create({
   safe: { flex: 1, paddingTop: space[3] },
-  // A real header: full width, tabs sharing it evenly, one hairline beneath.
-  modeRow: {
+  flex: { flex: 1 },
+  inline: {
     flexDirection: 'row',
-    paddingHorizontal: space[5],
-    marginBottom: space[4],
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  modeTab: {
-    flex: 1,
     alignItems: 'center',
-    paddingTop: space[2],
-    gap: space[2],
+    gap: space[3],
   },
-  modeUnderline: {
-    height: 2,
-    alignSelf: 'stretch',
-    marginHorizontal: space[3],
+  scope: {
+    marginHorizontal: space[5],
+    marginBottom: space[3],
   },
   field: {
     marginHorizontal: space[5],
-    marginBottom: space[3],
-    borderRadius: radius.input,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: space[3],
-    paddingVertical: space[3],
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[2],
-  },
-  input: {
-    flex: 1,
-    ...type.uiBody,
-    padding: 0,
-  },
-  idle: {
-    ...type.uiBody,
-    paddingHorizontal: space[5],
-    marginTop: space[4],
-  },
-  idleBlock: {
-    paddingHorizontal: space[5],
-    marginTop: space[4],
+    marginBottom: space[1],
   },
   list: {
     paddingHorizontal: space[5],
     paddingBottom: space[8],
   },
-  group: {
-    ...type.label,
-    marginTop: space[4],
-    marginBottom: space[2],
+  skeleton: {
+    paddingHorizontal: space[5],
+    paddingTop: space[4],
   },
-  noteLine: {
-    fontSize: 13,
-    lineHeight: 19,
-    marginBottom: space[3],
+  idle: {
+    paddingHorizontal: space[5],
+    paddingTop: space[2],
   },
-  jump: {
+  exampleRow: {
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  exampleText: {
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: space[5],
+    marginBottom: space[1],
+  },
+  sectionLabel: {
+    fontSize: 12,
+    lineHeight: 16,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
+  sectionCount: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  notice: {
+    flexDirection: 'row',
+    gap: space[2],
+    marginTop: space[1],
     marginBottom: space[2],
   },
+  noticeIcon: {
+    marginTop: 3,
+  },
+  noticeText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  jump: {
+    marginTop: space[2],
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  jumpLabel: {
+    fontSize: 17,
+    lineHeight: 24,
+  },
   row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[3],
+  },
+  rowBody: {
+    flex: 1,
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowTitle: {
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  rowMeta: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 1,
+  },
+  icon: {
+    width: 24,
+    alignItems: 'center',
+  },
+  iconTop: {
+    alignSelf: 'flex-start',
+    marginTop: 14,
   },
   verseRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space[2],
+    gap: space[3],
+    paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  verseBody: {
-    flex: 1,
-    paddingVertical: 12,
+  verseRef: {
+    fontSize: 13,
+    lineHeight: 18,
   },
   sendBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: radius.button,
+    width: 40,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
   },

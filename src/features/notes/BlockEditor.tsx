@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import {
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -56,6 +57,13 @@ type Props = {
   showToolbar?: boolean;
   /** Fired when the user focuses or types in the writing surface. */
   onEngage?: () => void;
+  /**
+   * Study mode: every line renders as it would unfocused — marked references
+   * stay tinted and tappable, nothing accepts a tap-to-edit. The toggle lives
+   * one level up (the note screen owns the button); this prop is the one
+   * place the editor has to honour it.
+   */
+  readOnly?: boolean;
 };
 
 export type BlockEditorHandle = {
@@ -304,7 +312,7 @@ function createBlock(kind: BlockInsertType, opts?: FormatOptions): Block {
 }
 
 export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEditor(
-  { document, onChange, showToolbar = true, onEngage },
+  { document, onChange, showToolbar = true, onEngage, readOnly = false },
   ref
 ) {
   const { colors } = useTheme();
@@ -751,26 +759,52 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
    *
    * Only a line that actually carries marks and isn't being edited swaps out,
    * so ordinary paragraphs keep exact tap-to-caret placement.
+   *
+   * In study mode the "isn't being edited" half never applies — `readOnly`
+   * wins over `focusedBlockId` unconditionally, and a tap on the plain-text
+   * run does nothing instead of requesting focus. A marked reference is the
+   * one thing on the line that still does something: it opens the preview
+   * sheet exactly as it does outside study mode.
    */
   const markedDisplay = useCallback(
     (block: Block, style: StyleProp<TextStyle>) => {
       const marks = (block as Block & { marks?: Mark[] }).marks;
-      if (!marks?.length || focusedBlockId === block.id) return null;
+      if (!marks?.length) return null;
+      if (!readOnly && focusedBlockId === block.id) return null;
       return (
         <MarkedText
           text={getBlockText(block)}
           marks={marks}
           style={style}
-          onEditAt={(caret) => {
-            setFocusedBlockId(block.id);
-            requestFocus(block.id, caret);
-          }}
+          onEditAt={
+            readOnly
+              ? () => {}
+              : (caret) => {
+                  setFocusedBlockId(block.id);
+                  requestFocus(block.id, caret);
+                }
+          }
           onOpenRef={openMarkedRef}
         />
       );
     },
-    [focusedBlockId, openMarkedRef, requestFocus]
+    [focusedBlockId, openMarkedRef, readOnly, requestFocus]
   );
+
+  /**
+   * Entering study mode drops whatever mid-edit state the line surface was
+   * holding — a suggestion chip, an armed-for-delete verse, an open reference
+   * editor — none of which can still mean anything once nothing is editable,
+   * and would otherwise linger on screen with no way left to act on them.
+   */
+  useEffect(() => {
+    if (!readOnly) return;
+    setFocusedBlockId(null);
+    setEditingScriptureRefId(null);
+    setArmedScriptureId(null);
+    setSuggestion(null);
+    Keyboard.dismiss();
+  }, [readOnly]);
 
   const handleBackspaceAtStart = useCallback(
     (blockId: string) => {
@@ -897,6 +931,9 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         if (node) inputRefs.current.set(blockId, node);
         else inputRefs.current.delete(blockId);
       },
+      // The one property every text-capable block shares, so study mode
+      // cannot miss a block type by forgetting to thread it through by hand.
+      editable: !readOnly,
       onFocus: () => {
         focusedBlockIdRef.current = blockId;
         setFocusedBlockId(blockId);
@@ -937,7 +974,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         pruneIfUnused(blockId);
       },
     }),
-    [autoFocusId, handleBackspaceAtStart, pruneIfUnused, releasePruneGuard]
+    [autoFocusId, handleBackspaceAtStart, pruneIfUnused, readOnly, releasePruneGuard]
   );
 
   /**
@@ -998,6 +1035,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
             <View style={[styles.sectionRule, { backgroundColor: colors.line }]} />
             <TextInput
               value={block.title}
+              editable={!readOnly}
               onChangeText={(title) =>
                 setBlocks(
                   updateBlock(document.blocks, block.id, (b) =>
@@ -1111,6 +1149,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           {editingRef || !hasReference ? (
             <TextInput
               value={editingRef ? scriptureRefDraft : ''}
+              editable={!readOnly}
               onChangeText={(t) => {
                 setEditingScriptureRefId(block.id);
                 setScriptureRefDraft(t);
@@ -1144,7 +1183,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 }
                 setEditingScriptureRefId(null);
               }}
-              autoFocus={editingRef || !hasReference}
+              autoFocus={!readOnly && (editingRef || !hasReference)}
               placeholder="Type a reference (e.g. Romans 8:28)"
               placeholderTextColor={colors.inkFaint}
               style={[styles.scriptureEdit, { color: colors.accent, fontFamily: fonts.uiMedium }]}
@@ -1162,12 +1201,20 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
               <RibbonVerse
                 label={displayLabel}
                 selected={armed}
-                onDoubleTap={() => setArmedScriptureId(armed ? null : block.id)}
-                onLongPress={() => {
-                  setArmedScriptureId(null);
-                  setEditingScriptureRefId(block.id);
-                  setScriptureRefDraft(displayLabel);
-                }}
+                // Study mode keeps the one gesture that only reads — a plain
+                // tap, handled inside RibbonVerse regardless of these props —
+                // and drops the two that edit: arm-for-delete and the
+                // long-press into the reference editor.
+                onDoubleTap={readOnly ? undefined : () => setArmedScriptureId(armed ? null : block.id)}
+                onLongPress={
+                  readOnly
+                    ? undefined
+                    : () => {
+                        setArmedScriptureId(null);
+                        setEditingScriptureRefId(block.id);
+                        setScriptureRefDraft(displayLabel);
+                      }
+                }
               />
             </View>
           )}
@@ -1179,12 +1226,15 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       return (
         <View key={block.id} style={[styles.row, { paddingLeft: padLeft + 9 }]}>
           <Pressable
-            onPress={() =>
-              setBlocks(
-                updateBlock(document.blocks, block.id, (b) =>
-                  b.type === 'checklist' ? { ...b, checked: !b.checked } : b
-                )
-              )
+            onPress={
+              readOnly
+                ? undefined
+                : () =>
+                    setBlocks(
+                      updateBlock(document.blocks, block.id, (b) =>
+                        b.type === 'checklist' ? { ...b, checked: !b.checked } : b
+                      )
+                    )
             }
             style={[
               styles.checkbox,
@@ -1305,6 +1355,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           {showAttribution ? (
             <TextInput
               value={attribution}
+              editable={!readOnly}
               onFocus={() => openAttribution(block.id)}
               onBlur={scheduleCloseAttribution}
               onChangeText={(next) =>
@@ -1427,7 +1478,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         {isHeading && block.type === 'heading' && block.underline ? (
           <View style={[styles.headingRule, { backgroundColor: colors.line }]} />
         ) : null}
-        {suggestion?.blockId === block.id ? (
+        {!readOnly && suggestion?.blockId === block.id ? (
           <Pressable
             onPress={() => convertToScripture(block.id, suggestion.label)}
             style={[styles.suggest, { backgroundColor: colors.accentTint }]}>
@@ -1444,15 +1495,18 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     <View style={styles.root}>
       <View style={styles.body}>
         {document.blocks.map((block) => renderBlock(block, 0, document.blocks))}
-        {/* Tap empty pad area → focus last paragraph */}
+        {/* Tap empty pad area → focus last paragraph. Study mode leaves this
+            patch of the pane with nothing to do, same as everywhere else. */}
         <Pressable
           style={styles.padFill}
-          onPress={focusLastEditable}
+          onPress={readOnly ? undefined : focusLastEditable}
           accessibilityRole="button"
           accessibilityLabel="Tap to write"
         />
       </View>
-      {showToolbar ? <BlockToolbar onInsert={onInsert} blocks={document.blocks} /> : null}
+      {showToolbar && !readOnly ? (
+        <BlockToolbar onInsert={onInsert} blocks={document.blocks} />
+      ) : null}
     </View>
   );
 });

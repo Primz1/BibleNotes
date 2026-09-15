@@ -3,15 +3,15 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
-import { Check, NotebookPen, Search as SearchIcon, X } from 'lucide-react-native';
+import { Check, NotebookPen } from 'lucide-react-native';
 
 import * as Sentry from '@sentry/react-native';
 
 import { EmptyState } from '@/src/components/EmptyState';
+import { SearchField } from '@/src/components/SearchField';
 import { VerseListSkeleton } from '@/src/components/Skeleton';
 import { capitalizeFirst } from '@/src/utils/displayCase';
 import { userFacingError } from '@/src/utils/userFacingError';
@@ -389,7 +389,7 @@ export function StudyPanel({
       return (
         <Text
           style={{
-            paddingHorizontal: space[4],
+            paddingHorizontal: space[5],
             paddingTop: space[6],
             paddingBottom: space[2],
             color: colors.inkFaint,
@@ -494,7 +494,7 @@ export function StudyPanel({
 
     if (item.kind === 'bridge') {
       return (
-        <View style={{ paddingHorizontal: space[4], paddingVertical: space[3] }}>
+        <View style={{ paddingHorizontal: space[5], paddingVertical: space[3] }}>
           <Text style={{ color: colors.inkMuted, fontFamily: fonts.ui, marginBottom: 8 }}>
             “{englishTerm}” translates:
           </Text>
@@ -534,7 +534,7 @@ export function StudyPanel({
       return (
         <Text
           style={{
-            paddingHorizontal: space[4],
+            paddingHorizontal: space[5],
             paddingTop: space[4],
             paddingBottom: 6,
             color: colors.inkMuted,
@@ -597,37 +597,22 @@ export function StudyPanel({
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
+      <SearchField
+        value={query}
+        onChangeText={setQuery}
+        placeholder={branch === 'topics' ? 'fear · prayer · faith' : 'love · agape · G26'}
+        compact={compact}
+        style={styles.searchRow}
+      />
+
+      {/* Topics vs Words. Small pills rather than a second segmented control:
+          on the Search tab this sits under Notes / Bible / Study, and two
+          controls of equal weight would read as siblings, not as a sub-choice. */}
       <View
         style={[
-          styles.searchRow,
-          { borderColor: colors.line, backgroundColor: colors.surface },
+          styles.branchRow,
+          { borderBottomColor: colors.line },
         ]}>
-        <SearchIcon size={16} color={colors.inkMuted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={branch === 'topics' ? 'fear · prayer · faith' : 'love · agape · G26'}
-          placeholderTextColor={colors.inkFaint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={{
-            flex: 1,
-            color: colors.ink,
-            fontFamily: fonts.ui,
-            fontSize: 15,
-            paddingVertical: 8,
-          }}
-        />
-        {query ? (
-          <Pressable onPress={() => setQuery('')} hitSlop={8}>
-            <X size={16} color={colors.inkMuted} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {/* Topics vs Words. Underline tabs rather than pills or a segmented
-          control, matching the search header one level up. */}
-      <View style={[styles.branchRow, { borderBottomColor: colors.line }]}>
         {(['topics', 'words'] as const).map((b) => {
           const active = branch === b;
           return (
@@ -636,21 +621,22 @@ export function StudyPanel({
               onPress={() => setBranch(b)}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
-              style={styles.branchTab}>
+              style={({ pressed }) => [
+                styles.branchChip,
+                {
+                  // Outline only — selection is never shown as a fill here.
+                  borderColor: active ? colors.ink : colors.line,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}>
               <Text
                 style={{
                   color: active ? colors.ink : colors.inkMuted,
                   fontFamily: active ? fonts.uiSemiBold : fonts.uiMedium,
-                  fontSize: 14,
+                  fontSize: 13,
                 }}>
                 {b === 'topics' ? 'Topics' : 'Words'}
               </Text>
-              <View
-                style={[
-                  styles.branchUnderline,
-                  { backgroundColor: active ? colors.accent : 'transparent' },
-                ]}
-              />
             </Pressable>
           );
         })}
@@ -661,7 +647,7 @@ export function StudyPanel({
       {branch === 'words' && mode !== 'idle' ? (
         <Text
           style={{
-            paddingHorizontal: space[4],
+            paddingHorizontal: space[5],
             paddingBottom: 4,
             color: colors.inkFaint,
             fontFamily: fonts.uiMedium,
@@ -784,22 +770,18 @@ export function subscribeStudyLaunch(fn: StudyLaunchFn) {
 const styles = StyleSheet.create({
   root: { flex: 1, minHeight: 0 },
   starterRow: {
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: 13,
   },
+  // One 20pt gutter for the field, the pills and every row below them, so the
+  // left edges line up with the Search tab's scope switch above.
   searchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: space[4],
-    marginTop: space[3],
-    marginBottom: space[2],
-    paddingHorizontal: 12,
-    borderRadius: radius.input,
-    borderWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: space[5],
+    marginTop: space[1],
+    marginBottom: space[3],
   },
   headerCard: {
-    marginHorizontal: space[4],
+    marginHorizontal: space[5],
     marginTop: space[2],
     marginBottom: space[2],
     padding: space[4],
@@ -827,7 +809,7 @@ const styles = StyleSheet.create({
   verseRow: {
     flexDirection: 'row',
     gap: 12,
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -848,18 +830,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingHorizontal: space[4],
+    paddingHorizontal: space[5],
     paddingVertical: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   branchRow: {
     flexDirection: 'row',
-    paddingHorizontal: space[4],
+    gap: space[2],
+    paddingHorizontal: space[5],
+    paddingBottom: space[3],
     marginBottom: space[2],
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  branchTab: { flex: 1, alignItems: 'center', paddingTop: 6, gap: 6 },
-  branchUnderline: { height: 2, alignSelf: 'stretch', marginHorizontal: space[4] },
+  branchChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   skeletonPad: { paddingHorizontal: space[5], paddingTop: space[2] },
 });

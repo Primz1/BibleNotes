@@ -12,7 +12,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
-import { Check, ChevronLeft, MoreHorizontal, Star } from 'lucide-react-native';
+import { BookMarked, Check, ChevronLeft, MoreHorizontal, Pencil, Star } from 'lucide-react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
@@ -44,7 +44,6 @@ import type { Block, EditorDocument } from '@/src/types/blocks';
 import { createBlockId } from '@/src/types/blocks';
 import { insertNoteReference } from '@/src/database/app/references';
 import { useBibleStore } from '@/src/features/bible/store';
-import { useLiveDetectionStore } from '@/src/features/transcription/live/liveDetectionStore';
 import { RecordingPill } from '@/src/features/transcription/RecordingPill';
 import { useTheme } from '@/src/theme/ThemeProvider';
 import { fonts, space, type } from '@/src/theme/tokens';
@@ -126,6 +125,12 @@ export default function NoteEditorScreen() {
   const [splitAreaHeight, setSplitAreaHeight] = useState(0);
   const [keyboardPad, setKeyboardPad] = useState(0);
   const [padEngaged, setPadEngaged] = useState(false);
+  /**
+   * Study mode: the note becomes a reading surface rather than a writing one.
+   * Off (editing) is what a note reopens into — a note is presumed a work in
+   * progress until you say otherwise, not the other way around.
+   */
+  const [readMode, setReadMode] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedId = useRef<string | null>(null);
   const editorRef = useRef<BlockEditorHandle>(null);
@@ -359,56 +364,6 @@ export default function NoteEditorScreen() {
     [document, history]
   );
 
-  /**
-   * Place ribbon verses found by live detection while the sermon is running.
-   *
-   * The detector lives in `RecorderHost` at the app root, which has no
-   * document, so it queues and this drains. If the note was off screen while
-   * the queue filled — the split switched to Bible, or you stepped out — the
-   * pending verses land together when it remounts, still in preaching order.
-   *
-   * `appendBlocks` already refuses a scripture block whose reference is
-   * present, so a verse placed live is not duplicated when the full transcript
-   * is added at stop.
-   */
-  const liveQueued = useLiveDetectionStore((s) => s.queue.length);
-  useEffect(() => {
-    if (!document || liveQueued === 0 || typeof id !== 'string') return;
-    const found = useLiveDetectionStore.getState().drain(id);
-    if (!found.length) return;
-
-    appendBlocks(
-      found.map((ref) => ({
-        id: createBlockId(),
-        type: 'scripture' as const,
-        refId: createBlockId(),
-        label: ref.label,
-        note: '',
-      }))
-    );
-    useLiveDetectionStore.getState().markInserted(found.length);
-
-    // Keep the reference searchable, the same as a verse inserted from the
-    // detected-references strip.
-    void (async () => {
-      try {
-        const db = await getAppDb();
-        for (const ref of found) {
-          await insertNoteReference(db, {
-            noteId: id,
-            bookId: ref.bookId,
-            chapter: ref.chapter,
-            verseStart: ref.verseStart,
-            verseEnd: ref.verseEnd,
-            translation,
-          });
-        }
-      } catch (e) {
-        Sentry.captureException(e);
-      }
-    })();
-  }, [liveQueued, document, id, appendBlocks, translation]);
-
   const restoreDocument = useCallback(
     (doc: EditorDocument) => {
       if (document) history.recordNow(document);
@@ -614,12 +569,6 @@ export default function NoteEditorScreen() {
     year: 'numeric',
   });
 
-  const showWikiHint =
-    backlinks.length === 0 &&
-    !padEngaged &&
-    !title.trim() &&
-    !noteHasBodyContent(document);
-
   // Lift the 6 insert buttons above the soft keyboard. When the keyboard is
   // open we drop the bottom safe-area edge so this pad sits flush on the keys.
   const keyboardOpen = keyboardPad > 0;
@@ -643,9 +592,10 @@ export default function NoteEditorScreen() {
           </Pressable>
           <View style={styles.topActions}>
             {saving ? (
-              <InkSpinner size={Math.round(headerIcon * 0.85)} color={colors.accent} />
+              <InkSpinner size={Math.round(headerIcon * 0.85)} color={colors.inkMuted} />
             ) : saved ? (
-              <Check size={Math.round(headerIcon * 0.85)} color={colors.accent} strokeWidth={2.2} />
+              // Save status is chrome, so ink — accent is reserved for Scripture.
+              <Check size={Math.round(headerIcon * 0.85)} color={colors.inkMuted} strokeWidth={2.2} />
             ) : null}
             <Pressable
               onPress={() => void toggleFavorite(activeNote.id, !activeNote.favorite)}
@@ -656,6 +606,26 @@ export default function NoteEditorScreen() {
                 fill={activeNote.favorite ? colors.inkMuted : 'transparent'}
                 strokeWidth={1.75}
               />
+            </Pressable>
+            {/*
+              Study mode: the note stops accepting taps as edits and every
+              scripture reference stays tappable, the way a line already reads
+              before you focus it — held for the whole note rather than one
+              line at a time. The icon names where tapping takes you, same as
+              ThemeToggle beside it: a book while you're editing (tap to go
+              read), a pencil while you're reading (tap to go back to work).
+            */}
+            <Pressable
+              onPress={() => setReadMode((v) => !v)}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={readMode ? 'Switch to editing' : 'Switch to study mode'}
+              accessibilityState={{ selected: readMode }}>
+              {readMode ? (
+                <Pencil size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
+              ) : (
+                <BookMarked size={headerIcon} color={colors.inkMuted} strokeWidth={1.75} />
+              )}
             </Pressable>
             <ThemeToggle size={headerIcon} />
             <Pressable onPress={onMore} hitSlop={10}>
@@ -690,6 +660,7 @@ export default function NoteEditorScreen() {
             <View style={[styles.metaZone, { borderBottomColor: colors.line }]}>
               <TextInput
                 value={title}
+                editable={!readMode}
                 onChangeText={onTitleChange}
                 onFocus={engagePad}
                 placeholder="Title"
@@ -701,6 +672,7 @@ export default function NoteEditorScreen() {
               />
               <TextInput
                 value={speaker}
+                editable={!readMode}
                 onChangeText={onSpeakerChange}
                 onFocus={engagePad}
                 placeholder="Speaker"
@@ -718,6 +690,7 @@ export default function NoteEditorScreen() {
               onChange={onDocChange}
               onEngage={engagePad}
               showToolbar={false}
+              readOnly={readMode}
             />
 
             {backlinks.length > 0 ? (
@@ -773,19 +746,6 @@ export default function NoteEditorScreen() {
                 ))}
               </View>
             ) : null}
-
-            {showWikiHint ? (
-              <Text
-                style={{
-                  paddingHorizontal: space[5],
-                  marginTop: space[4],
-                  color: colors.inkFaint,
-                  fontFamily: fonts.ui,
-                  fontSize: 13,
-                }}>
-                Link notes with [[double brackets]]
-              </Text>
-            ) : null}
           </ScrollView>
           </NoteBottomSplit>
         </View>
@@ -804,14 +764,17 @@ export default function NoteEditorScreen() {
               }}
             />
           ) : null}
-          <BlockToolbar
-            onInsert={onInsert}
-            onUndo={onUndo}
-            onRedo={onRedo}
-            canUndo={history.canUndo}
-            canRedo={history.canRedo}
-            blocks={document.blocks}
-          />
+          {/* Nothing here formats or inserts; study mode has no use for it. */}
+          {readMode ? null : (
+            <BlockToolbar
+              onInsert={onInsert}
+              onUndo={onUndo}
+              onRedo={onRedo}
+              canUndo={history.canUndo}
+              canRedo={history.canRedo}
+              blocks={document.blocks}
+            />
+          )}
         </View>
       </View>
 

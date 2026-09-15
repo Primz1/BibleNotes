@@ -627,7 +627,9 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
                 fontFamily: fonts.uiSemiBold,
                 fontSize: 15,
               }}>
-              {book?.name} {chapter} · {getTranslation(translation).shortName}
+              {/* The translation has its own button beside this; naming it here
+                  too printed "WEB" twice in one row. */}
+              {book?.name} {chapter}
             </Text>
             <ChevronDown size={16} color={colors.inkMuted} />
           </Pressable>
@@ -769,7 +771,9 @@ export function BibleReader({ compact = false, onInsertVerse }: Props) {
         }}
       />
 
-      <View style={[styles.pager, { borderTopColor: colors.line, backgroundColor: colors.surface }]}>
+      {/* Same ground as the page: a second surface colour here read as a band
+          stacked on top of the floating tab bar. The hairline is enough. */}
+      <View style={[styles.pager, { borderTopColor: colors.line }]}>
         <Pressable onPress={prevChapter} style={styles.pagerBtn}>
           <ChevronLeft size={16} color={colors.inkMuted} />
           <Text style={{ color: colors.inkMuted, fontFamily: fonts.uiMedium, fontSize: 13 }}>
@@ -979,7 +983,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: space[4],
+    // Same 20pt gutter as the verses beneath it.
+    paddingHorizontal: space[5],
     paddingVertical: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
